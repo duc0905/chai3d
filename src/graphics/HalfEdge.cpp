@@ -1,9 +1,5 @@
 #include "HalfEdge.h"
-#include "math/CMaths.h"
-#include "math/CMatrix3d.h"
 #include "math/CVector3d.h"
-#include <iostream>
-#include <queue>
 #include <unordered_map>
 #include <utility>
 
@@ -17,7 +13,7 @@ struct PairHash {
 
 namespace MyStuff {
 
-// AI code for de-duplicating the vertices
+// NOTE: AI code for de-duplicating the vertices
 struct QuantizedPos {
   long long x, y, z;
   bool operator==(const QuantizedPos &other) const {
@@ -161,155 +157,6 @@ BasicHEMesh fromChai3DMesh(chai3d::cMesh &cmesh) {
   }
 
   return heMesh;
-}
-
-PriMoMesh fromHEMesh(BasicHEMesh &heMesh) {
-  PriMoMesh mesh;
-
-  mesh.verts = heMesh.verts;
-  mesh.edges = heMesh.edges;
-
-  mesh.faces.assign(heMesh.faces.size(), {});
-
-  for (unsigned int i = 0; i < heMesh.faces.size(); i++) {
-    mesh.faces[i].edge = heMesh.faces[i].edge;
-    mesh.faces[i].translate = {0.0f, 0.0f, 0.0f};
-    mesh.faces[i].rotate = {0.0f, 0.0f, 0.0f};
-  }
-
-  return mesh;
-}
-
-// chai3d::cMesh fromPriMoMesh(const PriMoMesh &primoMesh) {
-//   // TODO: Implement
-//   chai3d::cMesh mesh;
-//
-//   for (auto &face : primoMesh.faces) {
-//     unsigned int he = face.edge;
-//     unsigned int currHe = he;
-//     unsigned int idx[3];
-//     unsigned int i = 0;
-//
-//     do {
-//       auto &edge = primoMesh.edges[currHe];
-//       auto &vert = primoMesh.verts[edge.source];
-//
-//       idx[i++] = mesh.newVertex(vert.pos);
-//
-//       currHe = edge.next;
-//     } while (currHe != he);
-//
-//     mesh.newTriangle(idx[0], idx[1], idx[2]);
-//   }
-//
-//   return mesh;
-// }
-
-void Primo2Chai3DMesh(const PriMoMesh &primoMesh, chai3d::cMesh &c3Mesh) {
-  c3Mesh.clear();
-
-  // size_t nVerts = primoMesh.verts.size();
-  // NOTE: temporary for demonstration
-  size_t nVerts = primoMesh.faces.size() * 3;
-  size_t nTriangles = primoMesh.faces.size();
-
-  c3Mesh.m_vertices->newVertices(nVerts);
-
-  unsigned int vIdx = 0;
-
-  // for (unsigned int i = 0; i < nVerts; i++) {
-  //   c3Mesh.m_vertices->setLocalPos(i, primoMesh.verts[i].pos);
-  // }
-
-  for (unsigned int i = 0; i < nTriangles; i++) {
-    auto &face = primoMesh.faces[i];
-    auto *currEdge = &primoMesh.edges[face.edge];
-    chai3d::cVector3d centroid;
-
-    for (auto edgeIdx : edges(primoMesh, i)) {
-      auto &edge = primoMesh.edges[edgeIdx];
-      auto &vert = primoMesh.verts[edge.source];
-
-      centroid += vert.pos;
-    }
-    centroid /= 3;
-
-    chai3d::cMatrix3d rotMat =
-        chai3d::cRotEulerRad(face.rotate(0), face.rotate(1), face.rotate(2),
-                             chai3d::cEulerOrder::C_EULER_ORDER_ZYX);
-
-    for (auto edgeIdx : edges(primoMesh, i)) {
-      auto &edge = primoMesh.edges[edgeIdx];
-      auto &vert = primoMesh.verts[edge.source];
-
-      chai3d::cVector3d p =
-          rotMat * (vert.pos - centroid) + centroid + face.translate;
-
-      c3Mesh.m_vertices->setLocalPos(vIdx, p);
-      c3Mesh.m_vertices->setColor(vIdx, 0.0f, 0.8f, 0.1f);
-      vIdx++;
-    }
-
-    c3Mesh.m_triangles->newTriangle(i * 3, i * 3 + 1, i * 3 + 2);
-  }
-
-  c3Mesh.computeAllNormals();
-}
-
-void naiveOptimize(PriMoMesh &mesh) {
-  // Use BFS from the constraint faces
-  std::vector<bool> visited(mesh.faces.size(), false);
-
-  std::queue<unsigned int> queue;
-
-  for (unsigned int i = 0; i < mesh.faces.size(); i++) {
-    if (mesh.faces[i].isConstrain) {
-      queue.push(i);
-    }
-  }
-
-  while (!queue.empty()) {
-    unsigned int faceIdx = queue.front();
-    queue.pop();
-
-    if (visited[faceIdx])
-      continue;
-
-    auto faces = incidentFaces(mesh, faceIdx);
-    auto &face = mesh.faces[faceIdx];
-
-    if (!face.isConstrain) {
-      face.translate = {0.0f, 0.0f, 0.0f};
-      face.rotate = {0.0f, 0.0f, 0.0f};
-    }
-
-    if (faces.size() > 0) {
-      for (auto &incidentFace : faces) {
-        if (!face.isConstrain) {
-          face.translate += mesh.faces[incidentFace].translate;
-          face.rotate += mesh.faces[incidentFace].rotate;
-        }
-
-        queue.push(incidentFace);
-      }
-
-      if (!face.isConstrain) {
-        face.translate /= faces.size();
-        face.rotate /= faces.size();
-      }
-    }
-
-    visited[faceIdx] = true;
-  }
-}
-
-void optimizePriMo(PriMoMesh &mesh) {
-  // TODO: Implement
-  constexpr unsigned int stepsPerFrame = 100;
-
-  for (unsigned int i = 0; i < stepsPerFrame; i++) {
-    naiveOptimize(mesh);
-  }
 }
 
 } // namespace MyStuff

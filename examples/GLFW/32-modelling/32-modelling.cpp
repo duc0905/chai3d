@@ -47,6 +47,7 @@
 #include "chai3d.h"
 #include "display/CCamera.h"
 #include "graphics/COpenGLHeaders.h"
+#include "graphics/PriMo.h"
 #include "imgui.h"
 #include "math/CMaths.h"
 #include "math/CMatrix3d.h"
@@ -112,7 +113,6 @@ cGenericHapticDevicePtr hapticDevice;
 // a virtual tool representing the haptic device in the scene
 cToolCursor *tool;
 
-
 // a colored background
 cBackground *background;
 
@@ -122,7 +122,7 @@ cFontPtr font;
 cLabel *labelRates;
 
 // a label to describe application
-cLabel *labelDescription;
+// cLabel *labelDescription;
 
 // a flag that indicates if the haptic simulation is currently running
 bool simulationRunning = false;
@@ -163,15 +163,20 @@ string resourceRoot;
 // cMesh *object;
 // For deformation calculation
 MyStuff::PriMoMesh primoMesh;
+MyStuff::PrimoOptimizer optimizer(primoMesh);
 
 // Only for rendering purposes
 chai3d::cMesh myMesh;
+chai3d::cMesh prismMesh;
 
 int faceIdx = 0;
+int stepsPerFrame = 1;
 bool doDeform = false;
+bool showMesh = true;
+bool showPrisms = false;
 
 chai3d::cVector3d objectTranslation;
-chai3d::cVector3d objectRotation;
+chai3d::cVector3d objectRotation{0.0, 0.0, -0.4};
 
 std::set<unsigned int> selectedTrianglesIndices, hoveredTrianglesIndices;
 
@@ -195,14 +200,29 @@ void MyImGuiControlPanel() {
   constexpr double rMin = -3.14f;
   constexpr double rMax = 3.14f;
 
-  ImGui::Begin("Test window");
+  ImGui::Begin("Object & face controls");
 
   ImGui::SliderScalarN("Obj translation", ImGuiDataType_Double,
                        &objectTranslation(0), 3, &tMin, &tMax, "%.3f");
   ImGui::SliderScalarN("Obj rotation", ImGuiDataType_Double, &objectRotation(0),
                        3, &rMin, &rMax, "%.3f");
 
-  ImGui::Checkbox("Deform?", &doDeform);
+  ImGui::Checkbox("Deform every frame", &doDeform);
+
+  if (!doDeform) {
+    if (ImGui::Button("Step")) {
+      optimizer.Step();
+    }
+
+    if (ImGui::Button("Local optimize face")) {
+      optimizer.LocalOptimize(faceIdx);
+    }
+  } else {
+    ImGui::SliderInt("Steps per frame", &stepsPerFrame, 1, 10);
+  }
+
+  ImGui::Checkbox("Show mesh", &showMesh);
+  ImGui::Checkbox("Show prisms", &showPrisms);
 
   ImGui::SliderInt("Face index", &faceIdx, 0, myMesh.getNumTriangles() - 1);
 
@@ -234,18 +254,33 @@ void MyImGuiControlPanel() {
 
   ImGui::Begin("Another Primo inspection");
 
-  for (unsigned int i = 0; i < primoMesh.faces.size(); i++) {
-    std::array<unsigned int, 3> vids;
-    unsigned int x = 0;
+  // for (unsigned int i = 0; i < primoMesh.faces.size(); i++) {
+  //   std::array<unsigned int, 3> vids;
+  //   unsigned int x = 0;
+  //
+  //   for (auto eid : MyStuff::GetEdges(primoMesh, i)) {
+  //     vids[x++] = primoMesh.edges[eid].source;
+  //   }
+  //
+  //   ImGui::Text("[%d]: %d %d %d", i, vids[0], vids[1], vids[2]);
+  // }
 
-    for (auto eid : MyStuff::edges(primoMesh, i)) {
-      vids[x++] = primoMesh.edges[eid].source;
-    }
+  auto &face = primoMesh.faces[faceIdx];
+  auto es = MyStuff::GetEdges(primoMesh, faceIdx);
+  std::array<chai3d::cVector3d, 3> poss;
+  chai3d::cVector3d centroid = {0.0f, 0.0f, 0.0f};
 
-    ImGui::Text("[%d]: %d %d %d", i, vids[0], vids[1], vids[2]);
+  for (unsigned int i = 0; i < 3; i++) {
+    poss[i] = primoMesh.verts[primoMesh.edges[es[i]].source].pos;
+    centroid += poss[i];
   }
+  centroid /= 3;
 
-  // for (unsigned int i = 0; i < primoMesh.verts.size());
+  ImGui::Text("Centroid: %.3f %.3f %.3f", centroid(0), centroid(1),
+              centroid(2));
+  ImGui::Text("V0: %.3f %.3f %.3f", poss[0](0), poss[0](1), poss[0](2));
+  ImGui::Text("V1: %.3f %.3f %.3f", poss[1](0), poss[1](1), poss[1](2));
+  ImGui::Text("V2: %.3f %.3f %.3f", poss[2](0), poss[2](1), poss[2](2));
 
   ImGui::End();
 }
@@ -564,7 +599,12 @@ int main(int argc, char *argv[]) {
   objectMM->m_name = "My multi mesh";
 
   bool loadSuccess = objectMM->loadFromFile(
-      RESOURCE_PATH("../resources/models/cube/cube.obj"));
+      // RESOURCE_PATH("../resources/models/donut/donut.obj"));
+      // RESOURCE_PATH("../resources/models/cube/cube.obj"));
+      // NOTE: Bunny has holes, current implementation does not support yet
+      // RESOURCE_PATH("../resources/models/bunny/bunny-res4.3ds"));
+      // RESOURCE_PATH("../resources/models/tooth/tooth.obj"));
+      RESOURCE_PATH("../resources/models/hubble/hubble.3ds"));
 
   if (!loadSuccess) {
     printf("Error - 3D Model failed to load correctly.\n");
@@ -586,7 +626,7 @@ int main(int argc, char *argv[]) {
 
   // Load object to PriMo representation
   MyStuff::BasicHEMesh heMesh = MyStuff::fromChai3DMesh(*object);
-  primoMesh = MyStuff::fromHEMesh(heMesh);
+  primoMesh = MyStuff::PriMoMesh(heMesh);
 
   // NOTE: Just checking to make sure converting back from PriMo representation
   // works
@@ -609,6 +649,7 @@ int main(int argc, char *argv[]) {
 
   // add object to world
   world->addChild(&myMesh);
+  world->addChild(&prismMesh);
 
   unselectColor.setGreen();
   selectColor.setRed();
@@ -643,10 +684,10 @@ int main(int argc, char *argv[]) {
   camera->m_frontLayer->addChild(labelRates);
 
   // create a label that describes how to operate the application
-  labelDescription = new cLabel(font);
-  camera->m_frontLayer->addChild(labelDescription);
-  labelDescription->setText("use mouse to select a triangle");
-  labelDescription->m_fontColor.setWhite();
+  // labelDescription = new cLabel(font);
+  // camera->m_frontLayer->addChild(labelDescription);
+  // labelDescription->setText("use mouse to select a triangle");
+  // labelDescription->m_fontColor.setWhite();
 
   // create a background
   background = new cBackground();
@@ -669,16 +710,23 @@ int main(int argc, char *argv[]) {
   // create a viewport to display the scene.
   viewport = new cViewport(camera, contentScaleW, contentScaleH);
 
+  primoMesh.ToChai3DMesh(myMesh);
+  // compute a boundary box
+  myMesh.computeBoundaryBox(true);
+
+  // compute collision detection algorithm
+  myMesh.createAABBCollisionDetector(toolRadius);
+
   //--------------------------------------------------------------------------
   // START HAPTIC SIMULATION THREAD
   //--------------------------------------------------------------------------
 
   // create a thread which starts the main haptics rendering loop
-  hapticsThread = new cThread();
-  hapticsThread->start(renderHaptics, CTHREAD_PRIORITY_HAPTICS);
+  // hapticsThread = new cThread();
+  // hapticsThread->start(renderHaptics, CTHREAD_PRIORITY_HAPTICS);
 
   // setup callback when application exits
-  atexit(close);
+  // atexit(close);
 
   //--------------------------------------------------------------------------
   // MAIN GRAPHIC LOOP
@@ -689,17 +737,29 @@ int main(int argc, char *argv[]) {
     // primoMesh.faces[faceIdx].translate = faceTranslation;
     // primoMesh.faces[faceIdx].rotate = faceRotation;
 
-    if (doDeform)
-      MyStuff::optimizePriMo(primoMesh);
+    if (doDeform) {
+      for (unsigned int i = 0; i < stepsPerFrame; i++)
+        optimizer.Step();
+    }
 
-    MyStuff::Primo2Chai3DMesh(primoMesh, myMesh);
-
+    primoMesh.ToChai3DMesh(myMesh);
     chai3d::cMatrix3d rotMat = chai3d::cRotEulerRad(
-        objectRotation(0), objectRotation(1), objectRotation(2),
+        objectRotation(2), objectRotation(1), objectRotation(0),
         chai3d::cEulerOrder::C_EULER_ORDER_ZXY);
 
+    myMesh.getCollisionDetector()->update();
     myMesh.setLocalPos(objectTranslation);
     myMesh.setLocalRot(rotMat);
+    myMesh.setShowEnabled(showMesh);
+
+    prismMesh.setShowEnabled(showPrisms);
+    if (showPrisms) {
+      primoMesh.GetPrismMesh(prismMesh);
+
+      prismMesh.setWireMode(true);
+      prismMesh.setLocalPos(objectTranslation);
+      prismMesh.setLocalRot(rotMat);
+    }
 
     // render graphics
     renderGraphics();
@@ -842,17 +902,18 @@ void onMouseButtonCallback(GLFWwindow *a_window, int a_button, int a_action,
       cTriangleArrayPtr triangles = recorder.m_nearestCollision.m_triangles;
 
       if (index > -1) {
+        faceIdx = index;
         // get indices to all three vertices
-        unsigned int index0 = triangles->getVertexIndex0(index);
-        unsigned int index1 = triangles->getVertexIndex1(index);
-        unsigned int index2 = triangles->getVertexIndex2(index);
+        // unsigned int index0 = triangles->getVertexIndex0(index);
+        // unsigned int index1 = triangles->getVertexIndex1(index);
+        // unsigned int index2 = triangles->getVertexIndex2(index);
 
         // for each vertex we attribute the new color;in this example
         // the color is the same for all vertices, but it is of course
         // possible to define a specific color for each vertex
-        triangles->m_vertices->setColor(index0, color);
-        triangles->m_vertices->setColor(index1, color);
-        triangles->m_vertices->setColor(index2, color);
+        // triangles->m_vertices->setColor(index0, color);
+        // triangles->m_vertices->setColor(index1, color);
+        // triangles->m_vertices->setColor(index2, color);
       }
     }
   }
@@ -904,8 +965,8 @@ void renderGraphics(void) {
   labelRates->setLocalPos((int)(0.5 * (displayW - labelRates->getWidth())), 15);
 
   // update position of label
-  labelDescription->setLocalPos(
-      (int)(0.5 * (displayW - labelDescription->getWidth())), 40);
+  // labelDescription->setLocalPos(
+  //     (int)(0.5 * (displayW - labelDescription->getWidth())), 40);
 
   /////////////////////////////////////////////////////////////////////
   // RENDER SCENE
@@ -948,6 +1009,8 @@ void renderGraphics(void) {
       triangles->m_vertices->setColor(index2, hoverColor);
     }
   }
+
+  myMesh.setShowEnabled(showMesh);
 
   // update shadow maps (if any)
   world->updateShadowMaps(false, mirroredDisplay);

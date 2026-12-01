@@ -46,7 +46,7 @@ BasicHEMesh fromChai3DMesh(chai3d::cMesh &cmesh);
 template <typename VertType = HE_Vertex, std::derived_from<HE_Edge> EdgeType,
           std::derived_from<HE_Face> FaceType>
 std::array<unsigned int, 3>
-edges(const HE_Mesh<VertType, EdgeType, FaceType> &heMesh,
+GetEdges(const HE_Mesh<VertType, EdgeType, FaceType> &heMesh,
       unsigned int faceId) {
   std::array<unsigned int, 3> ret;
   auto &face = heMesh.faces[faceId];
@@ -64,7 +64,7 @@ template <std::derived_from<HE_Vertex> VertType,
           std::derived_from<HE_Edge> EdgeType,
           std::derived_from<HE_Face> FaceType>
 std::vector<unsigned int>
-neighbors(const HE_Mesh<VertType, EdgeType, FaceType> &heMesh,
+GetNeighbors(const HE_Mesh<VertType, EdgeType, FaceType> &heMesh,
           unsigned int vertId) {
   std::vector<unsigned int> ret;
   auto &vert = heMesh.verts[vertId];
@@ -88,7 +88,7 @@ neighbors(const HE_Mesh<VertType, EdgeType, FaceType> &heMesh,
 template <typename VertType = HE_Vertex, std::derived_from<HE_Edge> EdgeType,
           std::derived_from<HE_Face> FaceType>
 std::array<unsigned int, 3>
-incidentFaces(const HE_Mesh<VertType, EdgeType, FaceType> &heMesh,
+GetIncidentFaces(const HE_Mesh<VertType, EdgeType, FaceType> &heMesh,
               unsigned int faceId) {
   std::array<unsigned int, 3> ret;
   auto &face = heMesh.faces[faceId];
@@ -107,27 +107,5 @@ incidentFaces(const HE_Mesh<VertType, EdgeType, FaceType> &heMesh,
 
   return ret;
 }
-
-struct PriMo_Face : public HE_Face {
-  bool isConstrain = false;
-  cVector3d translate;
-  cVector3d rotate;
-};
-
-// NOTE: Update vertex type to include extrude and intrude amount
-typedef HE_Mesh<HE_Vertex, HE_Edge, PriMo_Face> PriMoMesh;
-
-/**
- * Transform vanilla Half edge mesh to PriMoMesh.
- *
- * Add necessary edges, vertices, and faces for PriMo.
- */
-PriMoMesh fromHEMesh(BasicHEMesh &heMesh);
-
-// chai3d::cMesh fromPriMoMesh(const PriMoMesh &primoMesh);
-
-void Primo2Chai3DMesh(const PriMoMesh &primoMesh, chai3d::cMesh &c3Mesh);
-
-void optimizePriMo(PriMoMesh &mesh);
 
 }; // namespace MyStuff
