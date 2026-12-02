@@ -1,5 +1,6 @@
 #include "PriMo.h"
 #include "Eigen/src/Core/Matrix.h"
+#include "collisions/CGenericCollision.h"
 #include "graphics/HalfEdge.h"
 #include "math/CMatrix3d.h"
 #include "math/CVector3d.h"
@@ -75,8 +76,6 @@ PriMoMesh::PriMoMesh(BasicHEMesh &heMesh) {
 void PriMoMesh::ToChai3DMesh(chai3d::cMesh &c3Mesh) {
   c3Mesh.clear();
 
-  // size_t nVerts = verts.size();
-  // NOTE: temporary for demonstration
   size_t nVerts = faces.size() * 3;
   size_t nTriangles = faces.size();
 
@@ -84,23 +83,7 @@ void PriMoMesh::ToChai3DMesh(chai3d::cMesh &c3Mesh) {
 
   unsigned int vIdx = 0;
 
-  // for (unsigned int i = 0; i < nVerts; i++) {
-  //   c3Mesh.m_vertices->setLocalPos(i, verts[i].pos);
-  // }
-
   for (unsigned int i = 0; i < nTriangles; i++) {
-    auto &face = faces[i];
-    auto *currEdge = &edges[face.edge];
-    chai3d::cVector3d centroid;
-
-    for (auto edgeIdx : GetEdges(*this, i)) {
-      auto &edge = edges[edgeIdx];
-      auto &vert = verts[edge.source];
-
-      centroid += vert.pos;
-    }
-    centroid /= 3;
-
     for (auto edgeIdx : GetEdges(*this, i)) {
       auto &edge = edges[edgeIdx];
       auto &vert = verts[edge.source];
@@ -116,6 +99,74 @@ void PriMoMesh::ToChai3DMesh(chai3d::cMesh &c3Mesh) {
   }
 
   c3Mesh.computeAllNormals();
+}
+
+void PriMoMesh::UpdateChai3DMesh(chai3d::cMesh &c3Mesh, bool stitch) {
+  size_t nVerts = faces.size() * 3;
+  size_t nTriangles = faces.size();
+
+  if (!stitch) {
+    unsigned int vIdx = 0;
+
+    for (unsigned int i = 0; i < nTriangles; i++) {
+      for (auto edgeIdx : GetEdges(*this, i)) {
+        auto &edge = edges[edgeIdx];
+        auto &vert = verts[edge.source];
+
+        chai3d::cVector3d p = GetDeformedLocalPos(vert.pos, i);
+
+        c3Mesh.m_vertices->setLocalPos(vIdx, p);
+        c3Mesh.m_vertices->setColor(vIdx, 0.1f, 0.7f, 0.1f);
+        vIdx++;
+      }
+    }
+  } else {
+    std::vector<bool> stitched(nVerts, false);
+
+    for (unsigned int fid = 0; fid < faces.size(); fid++) {
+      auto es = GetEdges(*this, fid);
+      cVector3d p = {0.0f, 0.0f, 0.0f};
+
+      for (unsigned int eeeeee = 0; eeeeee < 3; eeeeee++) {
+        auto c3_vid = 3 * fid + eeeeee;
+        auto eid = es[eeeeee];
+        auto vid = edges[eid].source;
+        auto e_0 = eid;
+        auto e_curr = e_0;
+
+        if (stitched[c3_vid])
+          continue;
+
+        cVector3d avg = {0.0f, 0.0f, 0.0f};
+        unsigned int count = 0;
+
+        do {
+          auto& e = edges[e_curr];
+          auto &v = verts[e.source];
+          auto next_id = edges[e.pair].next;
+
+          avg += GetDeformedLocalPos(v.pos, e.face);
+          count++;
+          stitched[c3_vid] = true;
+
+          e_curr = next_id;
+        } while (e_curr != e_0);
+
+        avg /= count;
+
+        do {
+          auto& e = edges[e_curr];
+          auto &v = verts[e.source];
+          auto next_id = edges[e.pair].next;
+
+          c3Mesh.m_vertices->setLocalPos(c3_vid, avg);
+          c3Mesh.m_vertices->setColor(c3_vid, 0.1f, 0.7f, 0.1f);
+
+          e_curr = next_id;
+        } while (e_curr != e_0);
+      }
+    }
+  }
 }
 
 void PriMoMesh::GetPrismMesh(chai3d::cMesh &c3Mesh) const {

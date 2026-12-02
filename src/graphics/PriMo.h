@@ -2,6 +2,7 @@
 
 #include "HalfEdge.h"
 #include "math/CVector3d.h"
+#include <mutex>
 
 using chai3d::cMatrix3d;
 using chai3d::cVector3d;
@@ -30,6 +31,8 @@ public:
   PriMoMesh(BasicHEMesh &heMesh);
 
   void ToChai3DMesh(chai3d::cMesh &c3Mesh);
+
+  void UpdateChai3DMesh(chai3d::cMesh &c3Mesh, bool stitch = false);
 
   /**
    * Helper function to get the 4 points on the prism faces.

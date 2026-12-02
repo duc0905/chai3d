@@ -168,19 +168,21 @@ MyStuff::PrimoOptimizer optimizer(primoMesh);
 // Only for rendering purposes
 chai3d::cMesh myMesh;
 chai3d::cMesh prismMesh;
+std::mutex updating;
 
-int faceIdx = 0;
+// int faceIdx = 0;
 int stepsPerFrame = 1;
 bool doDeform = false;
 bool showMesh = true;
 bool showPrisms = false;
+bool stitch = false;
 
 chai3d::cVector3d objectTranslation;
 chai3d::cVector3d objectRotation{0.0, 0.0, -0.4};
 
 std::set<unsigned int> selectedTrianglesIndices, hoveredTrianglesIndices;
 
-cColorf selectColor, unselectColor, hoverColor;
+cColorf selectColor, unselectColor, hoverColor, constrainColor;
 
 // My temporary stuff
 // chai3d::cVector3d faceTranslation;
@@ -214,32 +216,28 @@ void MyImGuiControlPanel() {
       optimizer.Step();
     }
 
-    if (ImGui::Button("Local optimize face")) {
-      optimizer.LocalOptimize(faceIdx);
-    }
+    // if (ImGui::Button("Local optimize face")) {
+    // optimizer.LocalOptimize(faceIdx);
+    // }
   } else {
     ImGui::SliderInt("Steps per frame", &stepsPerFrame, 1, 10);
   }
 
   ImGui::Checkbox("Show mesh", &showMesh);
   ImGui::Checkbox("Show prisms", &showPrisms);
+  ImGui::Checkbox("Stitch", &stitch);
 
-  ImGui::SliderInt("Face index", &faceIdx, 0, myMesh.getNumTriangles() - 1);
+  if (ImGui::Button("Constrain selected faces")) {
+    for (auto faceIdx : selectedTrianglesIndices) {
+      primoMesh.faces[faceIdx].isConstrain = true;
+    }
+  }
 
-  unsigned int v0 = myMesh.m_triangles->getVertexIndex(faceIdx, 0);
-  unsigned int v1 = myMesh.m_triangles->getVertexIndex(faceIdx, 1);
-  unsigned int v2 = myMesh.m_triangles->getVertexIndex(faceIdx, 2);
-
-  ImGui::Text("Triangle: %d %d %d", v0, v1, v2);
-
-  ImGui::SliderScalarN("Face translation", ImGuiDataType_Double,
-                       &primoMesh.faces[faceIdx].translate(0), 3, &tMin, &tMax,
-                       "%.3f");
-  ImGui::SliderScalarN("Face rotation", ImGuiDataType_Double,
-                       &primoMesh.faces[faceIdx].rotate(0), 3, &rMin, &rMax,
-                       "%.3f");
-
-  ImGui::Checkbox("Constrain face", &primoMesh.faces[faceIdx].isConstrain);
+  if (ImGui::Button("Unconstrain selected faces")) {
+    for (auto faceIdx : selectedTrianglesIndices) {
+      primoMesh.faces[faceIdx].isConstrain = false;
+    }
+  }
 
   ImGui::End();
 
@@ -252,35 +250,12 @@ void MyImGuiControlPanel() {
 
   ImGui::End();
 
-  ImGui::Begin("Another Primo inspection");
+  ImGui::Begin("Tool inspector");
 
-  // for (unsigned int i = 0; i < primoMesh.faces.size(); i++) {
-  //   std::array<unsigned int, 3> vids;
-  //   unsigned int x = 0;
-  //
-  //   for (auto eid : MyStuff::GetEdges(primoMesh, i)) {
-  //     vids[x++] = primoMesh.edges[eid].source;
-  //   }
-  //
-  //   ImGui::Text("[%d]: %d %d %d", i, vids[0], vids[1], vids[2]);
-  // }
+  auto tool_pos = tool->getDeviceGlobalPos();
 
-  auto &face = primoMesh.faces[faceIdx];
-  auto es = MyStuff::GetEdges(primoMesh, faceIdx);
-  std::array<chai3d::cVector3d, 3> poss;
-  chai3d::cVector3d centroid = {0.0f, 0.0f, 0.0f};
-
-  for (unsigned int i = 0; i < 3; i++) {
-    poss[i] = primoMesh.verts[primoMesh.edges[es[i]].source].pos;
-    centroid += poss[i];
-  }
-  centroid /= 3;
-
-  ImGui::Text("Centroid: %.3f %.3f %.3f", centroid(0), centroid(1),
-              centroid(2));
-  ImGui::Text("V0: %.3f %.3f %.3f", poss[0](0), poss[0](1), poss[0](2));
-  ImGui::Text("V1: %.3f %.3f %.3f", poss[1](0), poss[1](1), poss[1](2));
-  ImGui::Text("V2: %.3f %.3f %.3f", poss[2](0), poss[2](1), poss[2](2));
+  ImGui::Text("Tool pos: %.3f, %.3f, %.3f", tool_pos(0), tool_pos(1),
+              tool_pos(2));
 
   ImGui::End();
 }
@@ -312,6 +287,8 @@ void onMouseButtonCallback(GLFWwindow *a_window, int a_button, int a_action,
 
 // this function renders the scene
 void renderGraphics(void);
+
+void processInput(void);
 
 // this function contains the main haptics simulation loop
 void renderHaptics(void);
@@ -559,7 +536,7 @@ int main(int argc, char *argv[]) {
   tool->setRadius(toolRadius);
 
   // hide the device sphere. only show proxy.
-  tool->setShowContactPoints(true, false);
+  tool->setShowContactPoints(true, true);
 
   // create a white cursor
   tool->m_hapticPoint->m_sphereProxy->m_material->setWhite();
@@ -567,7 +544,7 @@ int main(int argc, char *argv[]) {
   // enable if objects in the scene are going to rotate of translate
   // or possibly collide against the tool. If the environment
   // is entirely static, you can set this parameter to "false"
-  tool->enableDynamicObjects(true);
+  tool->enableDynamicObjects(false);
 
   // map the physical workspace of the haptic device to a larger virtual
   // workspace.
@@ -599,12 +576,12 @@ int main(int argc, char *argv[]) {
   objectMM->m_name = "My multi mesh";
 
   bool loadSuccess = objectMM->loadFromFile(
-      // RESOURCE_PATH("../resources/models/donut/donut.obj"));
+      RESOURCE_PATH("../resources/models/donut/donut.obj"));
       // RESOURCE_PATH("../resources/models/cube/cube.obj"));
       // NOTE: Bunny has holes, current implementation does not support yet
       // RESOURCE_PATH("../resources/models/bunny/bunny-res4.3ds"));
       // RESOURCE_PATH("../resources/models/tooth/tooth.obj"));
-      RESOURCE_PATH("../resources/models/hubble/hubble.3ds"));
+      // RESOURCE_PATH("../resources/models/hubble/hubble.3ds"));
 
   if (!loadSuccess) {
     printf("Error - 3D Model failed to load correctly.\n");
@@ -654,23 +631,7 @@ int main(int argc, char *argv[]) {
   unselectColor.setGreen();
   selectColor.setRed();
   hoverColor.setBlue();
-
-  // compute surface normals
-  // object->computeAllNormals();
-
-  // we indicate that we also using material properties. If you set this
-  // parameter to 'false' you will notice that only vertex colors are used to
-  // render triangle, and lighting will not longer have any effect.
-  // object->setUseMaterial(true);
-
-  // compute collision detection algorithm
-  // object->createAABBCollisionDetector(toolRadius);
-
-  // define a default stiffness for the object
-  // object->m_material->setStiffness(0.1 * maxStiffness);
-
-  // render triangles hapticaly on both sides
-  // object->m_material->setHapticTriangleSides(true, true);
+  constrainColor.setYellow();
 
   //--------------------------------------------------------------------------
   // WIDGETS
@@ -682,12 +643,6 @@ int main(int argc, char *argv[]) {
   // create a label to display the haptic and graphic rate of the simulation
   labelRates = new cLabel(font);
   camera->m_frontLayer->addChild(labelRates);
-
-  // create a label that describes how to operate the application
-  // labelDescription = new cLabel(font);
-  // camera->m_frontLayer->addChild(labelDescription);
-  // labelDescription->setText("use mouse to select a triangle");
-  // labelDescription->m_fontColor.setWhite();
 
   // create a background
   background = new cBackground();
@@ -722,11 +677,11 @@ int main(int argc, char *argv[]) {
   //--------------------------------------------------------------------------
 
   // create a thread which starts the main haptics rendering loop
-  // hapticsThread = new cThread();
-  // hapticsThread->start(renderHaptics, CTHREAD_PRIORITY_HAPTICS);
+  hapticsThread = new cThread();
+  hapticsThread->start(renderHaptics, CTHREAD_PRIORITY_HAPTICS);
 
   // setup callback when application exits
-  // atexit(close);
+  atexit(close);
 
   //--------------------------------------------------------------------------
   // MAIN GRAPHIC LOOP
@@ -734,32 +689,18 @@ int main(int argc, char *argv[]) {
 
   // main graphic loop
   while (!glfwWindowShouldClose(window)) {
-    // primoMesh.faces[faceIdx].translate = faceTranslation;
-    // primoMesh.faces[faceIdx].rotate = faceRotation;
-
     if (doDeform) {
       for (unsigned int i = 0; i < stepsPerFrame; i++)
         optimizer.Step();
     }
 
-    primoMesh.ToChai3DMesh(myMesh);
-    chai3d::cMatrix3d rotMat = chai3d::cRotEulerRad(
-        objectRotation(2), objectRotation(1), objectRotation(0),
-        chai3d::cEulerOrder::C_EULER_ORDER_ZXY);
+    primoMesh.UpdateChai3DMesh(myMesh, stitch);
 
+    updating.lock();
     myMesh.getCollisionDetector()->update();
-    myMesh.setLocalPos(objectTranslation);
-    myMesh.setLocalRot(rotMat);
-    myMesh.setShowEnabled(showMesh);
+    updating.unlock();
 
-    prismMesh.setShowEnabled(showPrisms);
-    if (showPrisms) {
-      primoMesh.GetPrismMesh(prismMesh);
-
-      prismMesh.setWireMode(true);
-      prismMesh.setLocalPos(objectTranslation);
-      prismMesh.setLocalRot(rotMat);
-    }
+    processInput();
 
     // render graphics
     renderGraphics();
@@ -902,7 +843,8 @@ void onMouseButtonCallback(GLFWwindow *a_window, int a_button, int a_action,
       cTriangleArrayPtr triangles = recorder.m_nearestCollision.m_triangles;
 
       if (index > -1) {
-        faceIdx = index;
+        selectedTrianglesIndices.insert(index);
+        // faceIdx = index;
         // get indices to all three vertices
         // unsigned int index0 = triangles->getVertexIndex0(index);
         // unsigned int index1 = triangles->getVertexIndex1(index);
@@ -941,6 +883,151 @@ void close(void) {
 
 //------------------------------------------------------------------------------
 
+void processInput(void) {
+  static bool lastframe_btn0 = false;
+  static bool lastframe_btn1 = false;
+  static bool lastframe_btn2 = false;
+  static bool lastframe_btn3 = false;
+  bool button0, button1, button2, button3;
+  button0 = false;
+  button1 = false;
+  button2 = false;
+  button3 = false;
+
+  // Select triangles
+  auto touchPoint = tool->getHapticPoint(0);
+  hapticDevice->getUserSwitch(0, button0);
+  hapticDevice->getUserSwitch(1, button1);
+  hapticDevice->getUserSwitch(2, button2);
+  hapticDevice->getUserSwitch(3, button3);
+
+  bool btn0_repeat = button0 && lastframe_btn0 == button0;
+  bool btn1_repeat = button1 && lastframe_btn1 == button1;
+  bool btn2_repeat = button2 && lastframe_btn2 == button2;
+  bool btn3_repeat = button3 && lastframe_btn3 == button3;
+
+  hoveredTrianglesIndices.clear();
+
+  // NOTE: Highlight hovering triangles
+  if (touchPoint->isInContact(&myMesh)) {
+    auto nEvents = touchPoint->getNumCollisionEvents();
+
+    for (unsigned int i = 0; i < nEvents; i++) {
+      auto event = touchPoint->getCollisionEvent(i);
+
+      if (event->m_object && event->m_triangles && event->m_index > -1) {
+        auto index = event->m_index;
+
+        hoveredTrianglesIndices.insert(index);
+      }
+    }
+  }
+
+  static cVector3d lastCursorPos = tool->getDeviceGlobalPos();
+
+  // Select and & select triangles
+  if (button0 && !btn0_repeat) {
+    // Pressing the button, so (un)select hovering triangle
+    // On buttton press
+    if (touchPoint->isInContact(&myMesh)) {
+      auto nEvents = touchPoint->getNumCollisionEvents();
+
+      for (unsigned int i = 0; i < nEvents; i++) {
+        auto event = touchPoint->getCollisionEvent(i);
+
+        if (event->m_object && event->m_index > -1) {
+          auto index = event->m_index;
+
+          if (selectedTrianglesIndices.find(event->m_index) ==
+              selectedTrianglesIndices.end()) {
+            selectedTrianglesIndices.insert(index);
+          } else {
+            selectedTrianglesIndices.erase(index);
+          }
+        }
+      }
+    } else {
+      selectedTrianglesIndices.clear();
+    }
+  } else if (button1) { // Move selected triangles
+    if (btn1_repeat) {
+      // Move the triangles
+      cVector3d cursorPos = tool->getDeviceGlobalPos();
+      cVector3d dp = cursorPos - lastCursorPos;
+      auto rotMat = myMesh.getGlobalRot();
+      rotMat.invert();
+
+      // Move the triangles
+      // NOTE: Update the primo mesh instead of the graphics mesh.
+      for (auto index : selectedTrianglesIndices) {
+        // NOTE: Old code: Update the visual mesh
+        // auto &triangles = myMesh.m_triangles;
+        //
+        // unsigned int index0 = triangles->getVertexIndex0(index);
+        // unsigned int index1 = triangles->getVertexIndex1(index);
+        // unsigned int index2 = triangles->getVertexIndex2(index);
+        //
+        // auto pos0 = myMesh.m_vertices->getLocalPos(index0);
+        // auto pos1 = myMesh.m_vertices->getLocalPos(index1);
+        // auto pos2 = myMesh.m_vertices->getLocalPos(index2);
+        //
+        // triangles->m_vertices->setLocalPos(index0, pos0 + rotMat * dp);
+        // triangles->m_vertices->setLocalPos(index1, pos1 + rotMat * dp);
+        // triangles->m_vertices->setLocalPos(index2, pos2 + rotMat * dp);
+
+        primoMesh.faces[index].translate += rotMat * dp;
+      }
+    }
+  } else if (button2) {
+    if (btn2_repeat) {
+      // Move the triangles
+      cVector3d cursorPos = tool->getDeviceGlobalPos();
+      cVector3d dp = cursorPos - lastCursorPos;
+
+      cVector3d rotAngle = dp;
+
+      // cMatrix3d rotMat =
+      //     cRotEulerDeg(rotAngle.get(2), rotAngle.get(1), rotAngle.get(0),
+      //                  chai3d::C_EULER_ORDER_ZYX);
+
+      // Move the triangles
+      for (auto index : selectedTrianglesIndices) {
+        // NOTE: Old code rotating the graphical mesh
+        // auto &triangles = myMesh.m_triangles;
+        // unsigned int index0 = triangles->getVertexIndex0(index);
+        // unsigned int index1 = triangles->getVertexIndex1(index);
+        // unsigned int index2 = triangles->getVertexIndex2(index);
+        //
+        // auto pos0 = myMesh.m_vertices->getLocalPos(index0);
+        // auto pos1 = myMesh.m_vertices->getLocalPos(index1);
+        // auto pos2 = myMesh.m_vertices->getLocalPos(index2);
+        // auto p = (pos0 + pos1 + pos2) / 3.0;
+        //
+        // triangles->m_vertices->setLocalPos(index0, rotMat * (pos0 - p) + p);
+        // triangles->m_vertices->setLocalPos(index1, rotMat * (pos1 - p) + p);
+        // triangles->m_vertices->setLocalPos(index2, rotMat * (pos2 - p) + p);
+        primoMesh.faces[index].rotate += rotAngle;
+      }
+    }
+  } else if (button3) {
+    if (btn3_repeat) {
+      // Move the triangles
+      cVector3d cursorPos = tool->getDeviceGlobalPos();
+      cVector3d dp = cursorPos - lastCursorPos;
+
+      myMesh.translate(dp);
+    }
+  }
+
+  lastCursorPos = tool->getDeviceGlobalPos();
+  lastframe_btn0 = button0;
+  lastframe_btn1 = button1;
+  lastframe_btn2 = button2;
+  lastframe_btn3 = button3;
+}
+
+
+
 void renderGraphics(void) {
   // sanity check
   if (viewport == nullptr) {
@@ -972,45 +1059,56 @@ void renderGraphics(void) {
   // RENDER SCENE
   /////////////////////////////////////////////////////////////////////
 
-  // Update triangle colors
-  auto nTriangles = myMesh.getNumTriangles();
-  for (unsigned int i = 0; i < nTriangles; i++) {
-    auto &triangles = myMesh.m_triangles;
-
-    unsigned int index0 = triangles->getVertexIndex0(i);
-    unsigned int index1 = triangles->getVertexIndex1(i);
-    unsigned int index2 = triangles->getVertexIndex2(i);
-
-    triangles->m_vertices->setColor(index0, unselectColor);
-    triangles->m_vertices->setColor(index1, unselectColor);
-    triangles->m_vertices->setColor(index2, unselectColor);
-
-    if (selectedTrianglesIndices.find(i) != selectedTrianglesIndices.end()) {
-      triangles->m_vertices->setColor(index0, selectColor);
-      triangles->m_vertices->setColor(index1, selectColor);
-      triangles->m_vertices->setColor(index2, selectColor);
-    }
-
-    if (hoveredTrianglesIndices.find(i) != hoveredTrianglesIndices.end()) {
-      triangles->m_vertices->setColor(index0, hoverColor);
-      triangles->m_vertices->setColor(index1, hoverColor);
-      triangles->m_vertices->setColor(index2, hoverColor);
-    }
-
-    if (primoMesh.faces[i].isConstrain) {
-      triangles->m_vertices->setColor(index0, selectColor);
-      triangles->m_vertices->setColor(index1, selectColor);
-      triangles->m_vertices->setColor(index2, selectColor);
-    }
-
-    if (i == faceIdx) {
-      triangles->m_vertices->setColor(index0, hoverColor);
-      triangles->m_vertices->setColor(index1, hoverColor);
-      triangles->m_vertices->setColor(index2, hoverColor);
-    }
-  }
+  chai3d::cMatrix3d rotMat = chai3d::cRotEulerRad(
+      objectRotation(2), objectRotation(1), objectRotation(0),
+      chai3d::cEulerOrder::C_EULER_ORDER_ZXY);
 
   myMesh.setShowEnabled(showMesh);
+  if (showMesh) {
+    // Update triangle colors
+    auto nTriangles = myMesh.getNumTriangles();
+    for (unsigned int i = 0; i < nTriangles; i++) {
+      auto &triangles = myMesh.m_triangles;
+
+      unsigned int index0 = triangles->getVertexIndex0(i);
+      unsigned int index1 = triangles->getVertexIndex1(i);
+      unsigned int index2 = triangles->getVertexIndex2(i);
+
+      triangles->m_vertices->setColor(index0, unselectColor);
+      triangles->m_vertices->setColor(index1, unselectColor);
+      triangles->m_vertices->setColor(index2, unselectColor);
+
+      if (primoMesh.faces[i].isConstrain) {
+        triangles->m_vertices->setColor(index0, constrainColor);
+        triangles->m_vertices->setColor(index1, constrainColor);
+        triangles->m_vertices->setColor(index2, constrainColor);
+      }
+
+      if (selectedTrianglesIndices.find(i) != selectedTrianglesIndices.end()) {
+        triangles->m_vertices->setColor(index0, selectColor);
+        triangles->m_vertices->setColor(index1, selectColor);
+        triangles->m_vertices->setColor(index2, selectColor);
+      }
+
+      if (hoveredTrianglesIndices.find(i) != hoveredTrianglesIndices.end()) {
+        triangles->m_vertices->setColor(index0, hoverColor);
+        triangles->m_vertices->setColor(index1, hoverColor);
+        triangles->m_vertices->setColor(index2, hoverColor);
+      }
+    }
+
+    myMesh.setLocalPos(objectTranslation);
+    myMesh.setLocalRot(rotMat);
+  }
+
+  prismMesh.setShowEnabled(showPrisms);
+  if (showPrisms) {
+    primoMesh.GetPrismMesh(prismMesh);
+
+    prismMesh.setWireMode(true);
+    prismMesh.setLocalPos(objectTranslation);
+    prismMesh.setLocalRot(rotMat);
+  }
 
   // update shadow maps (if any)
   world->updateShadowMaps(false, mirroredDisplay);
@@ -1057,9 +1155,6 @@ void renderGraphics(void) {
 //------------------------------------------------------------------------------
 
 void renderHaptics(void) {
-  // angular velocity of object
-  // cVector3d angVel(0.0, 0.0, 0.4);
-
   // reset clock
   cPrecisionClock clock;
   clock.reset();
@@ -1068,19 +1163,6 @@ void renderHaptics(void) {
   simulationRunning = true;
   simulationFinished = false;
 
-  // read user-switch status (button 0)
-  // static bool lastframe_btn0 = false;
-  // static bool lastframe_btn1 = false;
-  // static bool lastframe_btn2 = false;
-  // static bool lastframe_btn3 = false;
-  // bool button0, button1, button2, button3;
-  // button0 = false;
-  // button1 = false;
-  // button2 = false;
-  // button3 = false;
-
-  // Select triangles
-  auto touchPoint = tool->getHapticPoint(0);
 
   // main haptic simulation loop
   while (simulationRunning) {
@@ -1112,210 +1194,12 @@ void renderHaptics(void) {
     tool->updateFromDevice();
 
     // compute interaction forces
+    updating.lock();
     tool->computeInteractionForces();
+    updating.unlock();
 
     // send forces to haptic device
     tool->applyToDevice();
-
-    /////////////////////////////////////////////////////////////////////
-    // MY CODE
-    /////////////////////////////////////////////////////////////////////
-
-    // hapticDevice->getUserSwitch(0, button0);
-    // hapticDevice->getUserSwitch(1, button1);
-    // hapticDevice->getUserSwitch(2, button2);
-    // hapticDevice->getUserSwitch(3, button3);
-    //
-    // bool btn0_repeat = button0 && lastframe_btn0 == button0;
-    // bool btn1_repeat = button1 && lastframe_btn1 == button1;
-    // bool btn2_repeat = button2 && lastframe_btn2 == button2;
-    // bool btn3_repeat = button3 && lastframe_btn3 == button3;
-
-    // hoveredTrianglesIndices.clear();
-
-    // Highlight hovering triangles
-    // if (touchPoint->isInContact(&myMesh)) {
-    //   auto nEvents = touchPoint->getNumCollisionEvents();
-    //
-    //   for (unsigned int i = 0; i < nEvents; i++) {
-    //     auto event = touchPoint->getCollisionEvent(i);
-    //
-    //     if (event->m_object && event->m_triangles && event->m_index > -1) {
-    //       auto index = event->m_index;
-    //
-    //       hoveredTrianglesIndices.insert(index);
-    //     }
-    //   }
-    // }
-
-    // static cVector3d lastCursorPos = tool->getDeviceGlobalPos();
-
-    // Select and & select triangles
-    // if (button0 && !btn0_repeat) {
-    //   // Pressing the button, so (un)select hovering triangle
-    //
-    //   if (touchPoint->isInContact(&myMesh)) {
-    //     auto nEvents = touchPoint->getNumCollisionEvents();
-    //
-    //     for (unsigned int i = 0; i < nEvents; i++) {
-    //       auto event = touchPoint->getCollisionEvent(i);
-    //
-    //       if (event->m_object && event->m_index > -1) {
-    //         auto index = event->m_index;
-    //
-    //         if (selectedTrianglesIndices.find(event->m_index) ==
-    //             selectedTrianglesIndices.end()) {
-    //           // Triangle not selected, so select it.
-    //           std::cout << "Selecting triangle #" << index << std::endl;
-    //           selectedTrianglesIndices.insert(index);
-    //         } else {
-    //           // Triangle selected, so unselect it.
-    //           std::cout << "Unselecting triangle #" << index << std::endl;
-    //           selectedTrianglesIndices.erase(index);
-    //         }
-    //       }
-    //     }
-    //   } else {
-    //     selectedTrianglesIndices.clear();
-    //   }
-    // } else if (button1) { // Move selected triangles
-    //   if (btn1_repeat) {
-    //     // Move the triangles
-    //     cVector3d cursorPos = tool->getDeviceGlobalPos();
-    //     cVector3d dp = cursorPos - lastCursorPos;
-    //     auto rotMat = myMesh.getGlobalRot();
-    //     rotMat.invert();
-    //
-    //     // Move the triangles
-    //     for (auto index : selectedTrianglesIndices) {
-    //       auto &triangles = myMesh.m_triangles;
-    //
-    //       unsigned int index0 = triangles->getVertexIndex0(index);
-    //       unsigned int index1 = triangles->getVertexIndex1(index);
-    //       unsigned int index2 = triangles->getVertexIndex2(index);
-    //
-    //       auto pos0 = myMesh.m_vertices->getLocalPos(index0);
-    //       auto pos1 = myMesh.m_vertices->getLocalPos(index1);
-    //       auto pos2 = myMesh.m_vertices->getLocalPos(index2);
-    //
-    //       triangles->m_vertices->setLocalPos(index0, pos0 + rotMat * dp);
-    //       triangles->m_vertices->setLocalPos(index1, pos1 + rotMat * dp);
-    //       triangles->m_vertices->setLocalPos(index2, pos2 + rotMat * dp);
-    //     }
-    //   }
-    //
-    //   lastCursorPos = tool->getDeviceGlobalPos();
-    // } else if (button2) {
-    //   if (btn2_repeat) {
-    //     // Move the triangles
-    //     cVector3d cursorPos = tool->getDeviceGlobalPos();
-    //     cVector3d dp = cursorPos - lastCursorPos;
-    //
-    //     cVector3d rotAngle = dp * 200.0f;
-    //
-    //     cMatrix3d rotMat =
-    //         cRotEulerDeg(rotAngle.get(1), rotAngle.get(2), rotAngle.get(0),
-    //                      chai3d::C_EULER_ORDER_ZYX);
-    //
-    //     // Move the triangles
-    //     for (auto index : selectedTrianglesIndices) {
-    //       auto &triangles = myMesh.m_triangles;
-    //       unsigned int index0 = triangles->getVertexIndex0(index);
-    //       unsigned int index1 = triangles->getVertexIndex1(index);
-    //       unsigned int index2 = triangles->getVertexIndex2(index);
-    //
-    //       auto pos0 = myMesh.m_vertices->getLocalPos(index0);
-    //       auto pos1 = myMesh.m_vertices->getLocalPos(index1);
-    //       auto pos2 = myMesh.m_vertices->getLocalPos(index2);
-    //       auto p = (pos0 + pos1 + pos2) / 3.0;
-    //
-    //       triangles->m_vertices->setLocalPos(index0, rotMat * (pos0 - p) +
-    //       p); triangles->m_vertices->setLocalPos(index1, rotMat * (pos1 - p)
-    //       + p); triangles->m_vertices->setLocalPos(index2, rotMat * (pos2 -
-    //       p) + p);
-    //     }
-    //   }
-    //
-    //   lastCursorPos = tool->getDeviceGlobalPos();
-    // } else if (button3) {
-    //   if (btn3_repeat) {
-    //     // Move the triangles
-    //     cVector3d cursorPos = tool->getDeviceGlobalPos();
-    //     cVector3d dp = cursorPos - lastCursorPos;
-    //
-    //     myMesh.translate(dp);
-    //   }
-    //
-    //   lastCursorPos = tool->getDeviceGlobalPos();
-    // }
-
-    // Rotate selected triangles
-
-    /////////////////////////////////////////////////////////////////////
-    // DYNAMIC SIMULATION
-    /////////////////////////////////////////////////////////////////////
-
-    // some constants
-    // const double INERTIA = 0.4;
-    // const double MAX_ANG_VEL = 10.0;
-    // const double DAMPING = 0.1;
-    //
-    // // get position of cursor in global coordinates
-    // cVector3d toolPos = tool->getDeviceGlobalPos();
-    //
-    // // get position of object in global coordinates
-    // cVector3d objectPos = object->getGlobalPos();
-    //
-    // // compute a vector from the center of mass of the object (point of
-    // // rotation) to the tool
-    // cVector3d v = cSub(toolPos, objectPos);
-    //
-    // // compute angular acceleration based on the interaction forces
-    // // between the tool and the object
-    // cVector3d angAcc(0, 0, 0);
-    // if (v.length() > 0.0) {
-    //   // get the last force applied to the cursor in global coordinates
-    //   // we negate the result to obtain the opposite force that is applied on
-    //   // the object
-    //   cVector3d toolForce = -tool->getDeviceGlobalForce();
-    //
-    //   // compute the effective force that contributes to rotating the object.
-    //   cVector3d force = toolForce - cProject(toolForce, v);
-    //
-    //   // compute the resulting torque
-    //   cVector3d torque = cMul(v.length(), cCross(cNormalize(v), force));
-    //
-    //   // update rotational acceleration
-    //   angAcc = (1.0 / INERTIA) * torque;
-    // }
-
-    // update rotational velocity
-    // angVel.add(timeInterval * angAcc);
-    //
-    // // set a threshold on the rotational velocity term
-    // double vel = angVel.length();
-    // if (vel > MAX_ANG_VEL) {
-    //   angVel.mul(MAX_ANG_VEL / vel);
-    // }
-    //
-    // // add some damping too
-    // angVel.mul(1.0 - DAMPING * timeInterval);
-    //
-    // // if user switch is pressed, set angular velocity to zero
-    // if (tool->getUserSwitch(0) == 1) {
-    //   angVel.zero();
-    // }
-
-    // compute the next rotation configuration of the object
-    // if (angVel.length() > C_SMALL) {
-    //   object->rotateAboutGlobalAxisRad(cNormalize(angVel),
-    //                                    timeInterval * angVel.length());
-    // }
-
-    // lastframe_btn0 = button0;
-    // lastframe_btn1 = button1;
-    // lastframe_btn2 = button2;
-    // lastframe_btn3 = button3;
   }
 
   // exit haptics thread
