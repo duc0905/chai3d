@@ -45,6 +45,8 @@
 #include "backends/imgui_impl_glfw.h"
 #include "backends/imgui_impl_opengl3.h"
 #include "chai3d.h"
+#include "collisions/CCollisionAABB.h"
+#include "collisions/CCollisionAABBBox.h"
 #include "display/CCamera.h"
 #include "graphics/COpenGLHeaders.h"
 #include "graphics/PriMo.h"
@@ -54,6 +56,7 @@
 #include "math/CVector3d.h"
 //------------------------------------------------------------------------------
 #include <GLFW/glfw3.h>
+#include <algorithm>
 #include <set>
 
 #include "graphics/HalfEdge.h"
@@ -577,11 +580,11 @@ int main(int argc, char *argv[]) {
 
   bool loadSuccess = objectMM->loadFromFile(
       RESOURCE_PATH("../resources/models/donut/donut.obj"));
-      // RESOURCE_PATH("../resources/models/cube/cube.obj"));
-      // NOTE: Bunny has holes, current implementation does not support yet
-      // RESOURCE_PATH("../resources/models/bunny/bunny-res4.3ds"));
-      // RESOURCE_PATH("../resources/models/tooth/tooth.obj"));
-      // RESOURCE_PATH("../resources/models/hubble/hubble.3ds"));
+  // RESOURCE_PATH("../resources/models/cube/cube.obj"));
+  // NOTE: Bunny has holes, current implementation does not support yet
+  // RESOURCE_PATH("../resources/models/bunny/bunny-res4.3ds"));
+  // RESOURCE_PATH("../resources/models/tooth/tooth.obj"));
+  // RESOURCE_PATH("../resources/models/hubble/hubble.3ds"));
 
   if (!loadSuccess) {
     printf("Error - 3D Model failed to load correctly.\n");
@@ -925,31 +928,104 @@ void processInput(void) {
 
   static cVector3d lastCursorPos = tool->getDeviceGlobalPos();
 
-  // Select and & select triangles
-  if (button0 && !btn0_repeat) {
-    // Pressing the button, so (un)select hovering triangle
-    // On buttton press
-    if (touchPoint->isInContact(&myMesh)) {
-      auto nEvents = touchPoint->getNumCollisionEvents();
+  // // Select and & select triangles
+  // if (button0 && !btn0_repeat) {
+  //   // Pressing the button, so (un)select hovering triangle
+  //   // On buttton press
+  // if (touchPoint->isInContact(&myMesh)) {
+  // auto nEvents = touchPoint->getNumCollisionEvents();
+  //
+  //     for (unsigned int i = 0; i < nEvents; i++) {
+  //       auto event = touchPoint->getCollisionEvent(i);
+  //
+  //       if (event->m_object && event->m_index > -1) {
+  //         auto index = event->m_index;
+  //
+  //         if (selectedTrianglesIndices.find(event->m_index) ==
+  //             selectedTrianglesIndices.end()) {
+  //           selectedTrianglesIndices.insert(index);
+  //         } else {
+  //           selectedTrianglesIndices.erase(index);
+  //         }
+  //       }
+  //     }
+  //   } else {
+  //     selectedTrianglesIndices.clear();
+  //   }
+  // } else
+  //
 
-      for (unsigned int i = 0; i < nEvents; i++) {
-        auto event = touchPoint->getCollisionEvent(i);
+  // for selection box
+  static cVector3d dragStart;
+  static cVector3d dragEnd;
 
-        if (event->m_object && event->m_index > -1) {
-          auto index = event->m_index;
+  if (button0 && !lastframe_btn0) { // First time pressss
+    dragStart = tool->getDeviceGlobalPos();
+  } else if (button0 && lastframe_btn0) { // Hold
+    // TODO: Render the box
+    dragEnd = tool->getDeviceGlobalPos();
 
-          if (selectedTrianglesIndices.find(event->m_index) ==
-              selectedTrianglesIndices.end()) {
-            selectedTrianglesIndices.insert(index);
-          } else {
-            selectedTrianglesIndices.erase(index);
-          }
-        }
+    auto T = myMesh.getGlobalTransform();
+
+    chai3d::cCollisionAABBBox selectionBox;
+    selectionBox.enclose(dragStart);
+    selectionBox.enclose(dragEnd);
+
+    const auto &triangles = myMesh.m_triangles;
+    const auto &vertices = myMesh.m_vertices;
+
+    for (unsigned int faceId = 0; faceId < myMesh.getNumTriangles(); ++faceId) {
+      const auto p0 =
+          T * vertices->getLocalPos(triangles->getVertexIndex0(faceId));
+      const auto p1 =
+          T * vertices->getLocalPos(triangles->getVertexIndex1(faceId));
+      const auto p2 =
+          T * vertices->getLocalPos(triangles->getVertexIndex2(faceId));
+
+      cCollisionAABBBox triangleBounds;
+      triangleBounds.enclose(p0);
+      triangleBounds.enclose(p1);
+      triangleBounds.enclose(p2);
+
+      if (selectionBox.intersect(triangleBounds)) {
+        hoveredTrianglesIndices.insert(faceId);
       }
-    } else {
-      selectedTrianglesIndices.clear();
     }
-  } else if (button1) { // Move selected triangles
+  } else if (!button0 && lastframe_btn0) { 
+    dragEnd = tool->getDeviceGlobalPos();
+
+    auto T = myMesh.getGlobalTransform();
+
+    chai3d::cCollisionAABBBox selectionBox;
+    selectionBox.enclose(dragStart);
+    selectionBox.enclose(dragEnd);
+
+    const auto &triangles = myMesh.m_triangles;
+    const auto &vertices = myMesh.m_vertices;
+
+    if (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) != GLFW_PRESS)
+      selectedTrianglesIndices.clear();
+
+    for (unsigned int faceId = 0; faceId < myMesh.getNumTriangles(); ++faceId) {
+      const auto p0 =
+          T * vertices->getLocalPos(triangles->getVertexIndex0(faceId));
+      const auto p1 =
+          T * vertices->getLocalPos(triangles->getVertexIndex1(faceId));
+      const auto p2 =
+          T * vertices->getLocalPos(triangles->getVertexIndex2(faceId));
+
+      cCollisionAABBBox triangleBounds;
+      triangleBounds.enclose(p0);
+      triangleBounds.enclose(p1);
+      triangleBounds.enclose(p2);
+
+      if (selectionBox.intersect(triangleBounds)) {
+        selectedTrianglesIndices.insert(faceId);
+      }
+    }
+  }
+
+  if (button1) { // Move selected triangles
     if (btn1_repeat) {
       // Move the triangles
       cVector3d cursorPos = tool->getDeviceGlobalPos();
@@ -1025,8 +1101,6 @@ void processInput(void) {
   lastframe_btn2 = button2;
   lastframe_btn3 = button3;
 }
-
-
 
 void renderGraphics(void) {
   // sanity check
@@ -1162,7 +1236,6 @@ void renderHaptics(void) {
   // simulation in now running
   simulationRunning = true;
   simulationFinished = false;
-
 
   // main haptic simulation loop
   while (simulationRunning) {
