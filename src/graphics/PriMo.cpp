@@ -141,7 +141,7 @@ void PriMoMesh::UpdateChai3DMesh(chai3d::cMesh &c3Mesh, bool stitch) {
         unsigned int count = 0;
 
         do {
-          auto& e = edges[e_curr];
+          auto &e = edges[e_curr];
           auto &v = verts[e.source];
           auto next_id = edges[e.pair].next;
 
@@ -155,7 +155,7 @@ void PriMoMesh::UpdateChai3DMesh(chai3d::cMesh &c3Mesh, bool stitch) {
         avg /= count;
 
         do {
-          auto& e = edges[e_curr];
+          auto &e = edges[e_curr];
           auto &v = verts[e.source];
           auto next_id = edges[e.pair].next;
 
@@ -403,20 +403,18 @@ void PrimoOptimizer::Step() {
 
     auto es = GetEdges(mesh, faceIdx);
 
+    if (!face.isConstrain) {
+      cVector3d r0 = face.rotate;
+      cVector3d t0 = face.translate;
+      LocalOptimize(faceIdx);
+    }
+
     for (auto eid : es) {
       auto &e_i = mesh.edges[eid];      // Corresponding to f_i
       auto &e_j = mesh.edges[e_i.pair]; // Corresponding to f_j
       unsigned int f_j = e_j.face;
 
       queue.push(f_j);
-    }
-
-    if (!face.isConstrain) {
-      LocalOptimize(faceIdx);
-      // LocalOptimize(faceIdx);
-      // LocalOptimize(faceIdx);
-      // LocalOptimize(faceIdx);
-      // LocalOptimize(faceIdx);
     }
 
     visited[faceIdx] = true;

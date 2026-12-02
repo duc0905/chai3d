@@ -959,6 +959,8 @@ void processInput(void) {
   static cVector3d dragStart;
   static cVector3d dragEnd;
 
+  myMesh.getCollisionDetector();
+
   if (button0 && !lastframe_btn0) { // First time pressss
     dragStart = tool->getDeviceGlobalPos();
   } else if (button0 && lastframe_btn0) { // Hold
