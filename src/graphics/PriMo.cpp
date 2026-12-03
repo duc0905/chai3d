@@ -4,6 +4,7 @@
 #include "graphics/HalfEdge.h"
 #include "math/CMatrix3d.h"
 #include "math/CVector3d.h"
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <queue>
@@ -68,12 +69,19 @@ PriMoMesh::PriMoMesh(BasicHEMesh &heMesh) {
 
     // TODO: calculate the weight
     faces[i].weight = 1.0f;
+
+    auto es = GetEdges(*this, i);
+    faces[i].centroid = {0.0f, 0.0f, 0.0f};
+    for (auto e : es) {
+      faces[i].centroid += verts[edges[e].source].pos;
+    }
+    faces[i].centroid /= 3.0f;
   }
 
   CalculateVertexNormals();
 }
 
-void PriMoMesh::ToChai3DMesh(chai3d::cMesh &c3Mesh) {
+void PriMoMesh::ToChai3DMesh(chai3d::cMesh &c3Mesh, float toolRadius) {
   c3Mesh.clear();
 
   size_t nVerts = faces.size() * 3;
@@ -99,11 +107,19 @@ void PriMoMesh::ToChai3DMesh(chai3d::cMesh &c3Mesh) {
   }
 
   c3Mesh.computeAllNormals();
+  c3Mesh.createAABBCollisionDetector(toolRadius);
 }
 
-void PriMoMesh::UpdateChai3DMesh(chai3d::cMesh &c3Mesh, bool stitch) {
+void PriMoMesh::UpdateChai3DMesh(chai3d::cMesh &c3Mesh, float toolRadius,
+                                 bool stitch) {
+
   size_t nVerts = faces.size() * 3;
   size_t nTriangles = faces.size();
+
+  if (subdivided) {
+    subdivided = false;
+    return ToChai3DMesh(c3Mesh, toolRadius);
+  }
 
   if (!stitch) {
     unsigned int vIdx = 0;
@@ -167,6 +183,103 @@ void PriMoMesh::UpdateChai3DMesh(chai3d::cMesh &c3Mesh, bool stitch) {
       }
     }
   }
+
+  c3Mesh.getCollisionDetector()->update();
+}
+
+void PriMoMesh::SubdivideFace(unsigned int faceIdx) {
+  // TODO: implement
+  // auto &face = faces[faceIdx];
+
+  std::array<unsigned int, 3> inward_edges;
+  std::array<unsigned int, 3> outward_edges;
+  std::array<unsigned int, 3> new_faces;
+
+  unsigned int new_vIdx = verts.size();
+  auto &nv = verts.emplace_back();
+
+  subdivided = true;
+
+  auto es = GetEdges(*this, faceIdx); // indexes
+
+  { // Set up new vertex
+    std::array<cVector3d, 3> ps;
+    nv.pos = faces[faceIdx].centroid;
+    for (int i = 0; i < 3; i++) {
+      unsigned int eid = es[i];
+      nv.trude += verts[edges[eid].source].trude;
+      ps[i] = verts[edges[eid].source].pos;
+    }
+    nv.trude /= 3.0f;
+
+    cVector3d v01 = ps[1] - ps[0];
+    cVector3d v02 = ps[2] - ps[0];
+
+    nv.normal = v01;
+    nv.normal.cross(v02);
+    nv.normal.normalize();
+  }
+
+  { // Construct new edges and faces
+    new_faces[0] = faceIdx;
+    new_faces[1] = faces.size();
+    faces.emplace_back();
+    new_faces[2] = faces.size();
+    faces.emplace_back();
+
+    for (int i = 0; i < 3; i++) {
+      inward_edges[i] = edges.size();
+      edges.emplace_back();
+      outward_edges[i] = edges.size();
+      edges.emplace_back();
+    }
+  }
+
+  for (int i = 0; i < 3; i++) {
+    faces[new_faces[i]].edge = es[i];
+    faces[new_faces[i]].translate = faces[faceIdx].translate;
+    faces[new_faces[i]].rotate = faces[faceIdx].rotate;
+    faces[new_faces[i]].isConstrain = faces[faceIdx].isConstrain;
+    faces[new_faces[i]].weight = faces[faceIdx].weight;
+    faces[new_faces[i]].centroid = {0.0f, 0.0f, 0.0f};
+    for (auto e : GetEdges(*this, new_faces[i])) { // Calculate centroid
+      faces[new_faces[i]].centroid += verts[edges[e].source].pos;
+    }
+    faces[new_faces[i]].centroid /= 3.0f;
+
+    edges[inward_edges[i]].source = edges[es[(i + 1) % 3]].source;
+    edges[inward_edges[i]].next = outward_edges[i];
+    edges[inward_edges[i]].pair = outward_edges[(i + 1) % 3];
+    edges[inward_edges[i]].face = new_faces[i];
+
+    edges[outward_edges[i]].source = new_vIdx;
+    edges[outward_edges[i]].next = es[i];
+    edges[outward_edges[i]].pair = inward_edges[(i + 2) % 3];
+    edges[outward_edges[i]].face = new_faces[i];
+
+    edges[es[i]].next = inward_edges[i];
+    edges[es[i]].face = new_faces[i];
+  }
+  //
+  // unsigned int new_eid = edges.size();
+  // for (unsigned int i = 0; i < 6; i++) {
+  //   edges.emplace_back();
+  //   edges[new_eid + i].face = faceIdx;
+  // }
+  //
+  // for (unsigned int i = 0; i < 3; i++) {
+  //   // create new pair of edges at edge.src
+  //   auto &new_edge = edges[new_eid];
+  //   auto &new_edge_pair = edges[new_eid + 1];
+  //   new_edge.next = es[i];
+  //   new_edge.pair = new_eid + 1;
+  //   new_edge.source = new_vIdx;
+  //   new_edge_pair.next = es[i];
+  //   new_edge.pair = new_eid;
+  //   new_edge_pair.source = edges[es[i]].source;
+  //
+  //   // update
+  // }
 }
 
 void PriMoMesh::GetPrismMesh(chai3d::cMesh &c3Mesh) const {
@@ -213,6 +326,7 @@ void PriMoMesh::GetPrismMesh(chai3d::cMesh &c3Mesh) const {
   c3Mesh.setUseVertexColors(true);
   c3Mesh.computeAllNormals();
 }
+
 void PrimoOptimizer::LocalOptimize(unsigned int faceIdx) {
   auto &face = mesh.faces[faceIdx];
   auto es = GetEdges(mesh, faceIdx);
@@ -445,6 +559,11 @@ PriMoMesh::GetPrismFace(unsigned int edgeIdx) const {
 }
 
 chai3d::cVector3d
+PriMoMesh::GetDeformedFaceCentroid(unsigned int faceIdx) const {
+  return GetDeformedLocalPos(faces[faceIdx].centroid, faceIdx);
+}
+
+chai3d::cVector3d
 PriMoMesh::GetDeformedLocalVec(const chai3d::cVector3d &restPos,
                                unsigned int faceIdx) const {
   auto &face = faces[faceIdx];
@@ -454,14 +573,7 @@ PriMoMesh::GetDeformedLocalVec(const chai3d::cVector3d &restPos,
       chai3d::cRotEulerRad(face.rotate(2), face.rotate(1), face.rotate(0),
                            chai3d::cEulerOrder::C_EULER_ORDER_ZYX);
 
-  chai3d::cVector3d centroid{0.0f, 0.0f, 0.0f};
-  for (auto eid : es) {
-    auto &edge = edges[eid];
-    auto &vert = verts[edge.source];
-
-    centroid += vert.pos;
-  }
-  centroid /= 3.0f;
+  chai3d::cVector3d centroid = face.centroid;
 
   return rotMat * (restPos - centroid) + centroid;
 }

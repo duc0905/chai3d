@@ -22,6 +22,8 @@ struct PriMo_Face : public HE_Face {
 
   cVector3d translate;
   cVector3d rotate;
+
+  cVector3d centroid;
 };
 
 class PriMoMesh : public HE_Mesh<PriMo_Vertex, HE_Edge, PriMo_Face> {
@@ -30,9 +32,12 @@ public:
 
   PriMoMesh(BasicHEMesh &heMesh);
 
-  void ToChai3DMesh(chai3d::cMesh &c3Mesh);
+  void ToChai3DMesh(chai3d::cMesh &c3Mesh, float toolRadius);
 
-  void UpdateChai3DMesh(chai3d::cMesh &c3Mesh, bool stitch = false);
+  void UpdateChai3DMesh(chai3d::cMesh &c3Mesh, float toolRadius,
+                        bool stitch = false);
+
+  void SubdivideFace(unsigned int faceIdx);
 
   /**
    * Helper function to get the 4 points on the prism faces.
@@ -64,7 +69,17 @@ public:
    */
   void GetPrismMesh(chai3d::cMesh &c3Mesh) const;
 
+  /**
+   * Return deformed face centroid.
+   *
+   * @param faceIdx ....
+   */
+  chai3d::cVector3d GetDeformedFaceCentroid(unsigned int faceIdx) const;
+
   void CalculateVertexNormals();
+
+public:
+  bool subdivided = false;
 };
 
 /**

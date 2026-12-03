@@ -242,6 +242,23 @@ void MyImGuiControlPanel() {
     }
   }
 
+  if (ImGui::Button("Subdivide selected faces")) {
+    for (auto faceIdx : selectedTrianglesIndices) {
+      primoMesh.SubdivideFace(faceIdx);
+    }
+  }
+
+  if (selectedTrianglesIndices.size() > 0) {
+    ImGui::SliderScalarN(
+        "Face translation", ImGuiDataType_Double,
+        &primoMesh.faces[(*selectedTrianglesIndices.begin())].translate, 3,
+        &tMin, &tMax, "%.3f");
+    ImGui::SliderScalarN(
+        "Face rotation", ImGuiDataType_Double,
+        &primoMesh.faces[(*selectedTrianglesIndices.begin())].rotate, 3, &rMin,
+        &rMax, "%.3f");
+  }
+
   ImGui::End();
 
   ImGui::Begin("Obj inspection");
@@ -668,7 +685,7 @@ int main(int argc, char *argv[]) {
   // create a viewport to display the scene.
   viewport = new cViewport(camera, contentScaleW, contentScaleH);
 
-  primoMesh.ToChai3DMesh(myMesh);
+  primoMesh.ToChai3DMesh(myMesh, toolRadius);
   // compute a boundary box
   myMesh.computeBoundaryBox(true);
 
@@ -697,10 +714,8 @@ int main(int argc, char *argv[]) {
         optimizer.Step();
     }
 
-    primoMesh.UpdateChai3DMesh(myMesh, stitch);
-
     updating.lock();
-    myMesh.getCollisionDetector()->update();
+    primoMesh.UpdateChai3DMesh(myMesh, toolRadius, stitch);
     updating.unlock();
 
     processInput();
@@ -846,7 +861,12 @@ void onMouseButtonCallback(GLFWwindow *a_window, int a_button, int a_action,
       cTriangleArrayPtr triangles = recorder.m_nearestCollision.m_triangles;
 
       if (index > -1) {
-        selectedTrianglesIndices.insert(index);
+        if (selectedTrianglesIndices.find(index) ==
+            selectedTrianglesIndices.end()) {
+          selectedTrianglesIndices.insert(index);
+        } else { // hovers
+          selectedTrianglesIndices.erase(index);
+        }
         // faceIdx = index;
         // get indices to all three vertices
         // unsigned int index0 = triangles->getVertexIndex0(index);
@@ -993,7 +1013,7 @@ void processInput(void) {
         hoveredTrianglesIndices.insert(faceId);
       }
     }
-  } else if (!button0 && lastframe_btn0) { 
+  } else if (!button0 && lastframe_btn0) {
     dragEnd = tool->getDeviceGlobalPos();
 
     auto T = myMesh.getGlobalTransform();
