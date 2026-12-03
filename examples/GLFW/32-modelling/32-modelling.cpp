@@ -57,6 +57,8 @@
 //------------------------------------------------------------------------------
 #include <GLFW/glfw3.h>
 #include <algorithm>
+#include <cmath>
+#include <mutex>
 #include <set>
 
 #include "graphics/HalfEdge.h"
@@ -173,6 +175,13 @@ chai3d::cMesh myMesh;
 chai3d::cMesh prismMesh;
 std::mutex updating;
 
+constexpr double patchSpringGain = 5.0;
+float patchForceMultiplier = 1.0f;
+std::mutex patchDragMutex;
+cVector3d patchDragCursor{0.0, 0.0, 0.0};
+cVector3d patchDragForce{0.0, 0.0, 0.0};
+bool patchDragHeld = false;
+
 // int faceIdx = 0;
 int stepsPerFrame = 1;
 bool doDeform = false;
@@ -229,6 +238,8 @@ void MyImGuiControlPanel() {
   ImGui::Checkbox("Show mesh", &showMesh);
   ImGui::Checkbox("Show prisms", &showPrisms);
   ImGui::Checkbox("Stitch", &stitch);
+  ImGui::SliderFloat("Haptic force multiplier", &patchForceMultiplier, 0.0f,
+                     4.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 
   if (ImGui::Button("Constrain selected faces")) {
     for (auto faceIdx : selectedTrianglesIndices) {
@@ -909,6 +920,7 @@ void close(void) {
 void processInput(void) {
   static bool lastframe_btn0 = false;
   static bool lastframe_btn1 = false;
+  static cVector3d lastDragCursor{0.0, 0.0, 0.0};
   static bool lastframe_btn2 = false;
   static bool lastframe_btn3 = false;
   bool button0, button1, button2, button3;
@@ -920,7 +932,12 @@ void processInput(void) {
   // Select triangles
   auto touchPoint = tool->getHapticPoint(0);
   hapticDevice->getUserSwitch(0, button0);
-  hapticDevice->getUserSwitch(1, button1);
+  cVector3d dragCursor;
+  {
+    const std::lock_guard<std::mutex> lock(patchDragMutex);
+    button1 = patchDragHeld;
+    dragCursor = patchDragCursor;
+  }
   hapticDevice->getUserSwitch(2, button2);
   hapticDevice->getUserSwitch(3, button3);
 
@@ -1048,34 +1065,21 @@ void processInput(void) {
   }
 
   if (button1) { // Move selected triangles
+    const auto meshRotation = myMesh.getLocalRot();
     if (btn1_repeat) {
-      // Move the triangles
-      cVector3d cursorPos = tool->getDeviceGlobalPos();
-      cVector3d dp = cursorPos - lastCursorPos;
-      auto rotMat = myMesh.getGlobalRot();
-      rotMat.invert();
-
-      // Move the triangles
-      // NOTE: Update the primo mesh instead of the graphics mesh.
-      for (auto index : selectedTrianglesIndices) {
-        // NOTE: Old code: Update the visual mesh
-        // auto &triangles = myMesh.m_triangles;
-        //
-        // unsigned int index0 = triangles->getVertexIndex0(index);
-        // unsigned int index1 = triangles->getVertexIndex1(index);
-        // unsigned int index2 = triangles->getVertexIndex2(index);
-        //
-        // auto pos0 = myMesh.m_vertices->getLocalPos(index0);
-        // auto pos1 = myMesh.m_vertices->getLocalPos(index1);
-        // auto pos2 = myMesh.m_vertices->getLocalPos(index2);
-        //
-        // triangles->m_vertices->setLocalPos(index0, pos0 + rotMat * dp);
-        // triangles->m_vertices->setLocalPos(index1, pos1 + rotMat * dp);
-        // triangles->m_vertices->setLocalPos(index2, pos2 + rotMat * dp);
-
-        primoMesh.faces[index].translate += rotMat * dp;
-      }
+      const auto motion =
+          cTranspose(meshRotation) * (dragCursor - lastDragCursor);
+      for (auto index : selectedTrianglesIndices)
+        if (index < primoMesh.faces.size())
+          primoMesh.faces[index].translate += motion;
     }
+    const auto fit =
+        optimizer.FindOptimalPatchTranslation(selectedTrianglesIndices);
+    const auto force =
+        (patchSpringGain * patchForceMultiplier) * (meshRotation * fit.offset);
+    const std::lock_guard<std::mutex> lock(patchDragMutex);
+    if (patchDragHeld)
+      patchDragForce = force;
   } else if (button2) {
     if (btn2_repeat) {
       // Move the triangles
@@ -1091,34 +1095,26 @@ void processInput(void) {
       // Move the triangles
       for (auto index : selectedTrianglesIndices) {
         // NOTE: Old code rotating the graphical mesh
-        // auto &triangles = myMesh.m_triangles;
-        // unsigned int index0 = triangles->getVertexIndex0(index);
-        // unsigned int index1 = triangles->getVertexIndex1(index);
-        // unsigned int index2 = triangles->getVertexIndex2(index);
-        //
-        // auto pos0 = myMesh.m_vertices->getLocalPos(index0);
-        // auto pos1 = myMesh.m_vertices->getLocalPos(index1);
-        // auto pos2 = myMesh.m_vertices->getLocalPos(index2);
-        // auto p = (pos0 + pos1 + pos2) / 3.0;
-        //
-        // triangles->m_vertices->setLocalPos(index0, rotMat * (pos0 - p) + p);
-        // triangles->m_vertices->setLocalPos(index1, rotMat * (pos1 - p) + p);
-        // triangles->m_vertices->setLocalPos(index2, rotMat * (pos2 - p) + p);
         primoMesh.faces[index].rotate += rotAngle;
       }
     }
   } else if (button3) {
     if (btn3_repeat) {
-      // Move the triangles
-      cVector3d cursorPos = tool->getDeviceGlobalPos();
-      cVector3d dp = cursorPos - lastCursorPos;
-
-      myMesh.translate(dp);
+      constexpr double rotationGain = 3.0;
+      const auto motion = dragCursor - lastDragCursor;
+      // The model's ZXY transform uses component 2 for Z and component 0 for Y.
+      objectRotation(2) = std::remainder(
+          objectRotation(2) + rotationGain * motion.dot(camera->getRightVector()),
+          2.0 * C_PI);
+      objectRotation(0) = std::remainder(
+          objectRotation(0) - rotationGain * motion.dot(camera->getUpVector()),
+          2.0 * C_PI);
     }
   }
 
   lastCursorPos = tool->getDeviceGlobalPos();
   lastframe_btn0 = button0;
+  lastDragCursor = dragCursor;
   lastframe_btn1 = button1;
   lastframe_btn2 = button2;
   lastframe_btn3 = button3;
@@ -1254,6 +1250,8 @@ void renderHaptics(void) {
   // reset clock
   cPrecisionClock clock;
   clock.reset();
+  const double maxForce = hapticDevice->getSpecifications().m_maxLinearForce;
+  const double maxPatchForce = 0.25 * maxForce;
 
   // simulation in now running
   simulationRunning = true;
@@ -1292,6 +1290,26 @@ void renderHaptics(void) {
     updating.lock();
     tool->computeInteractionForces();
     updating.unlock();
+
+    cVector3d springForce;
+    {
+      const std::lock_guard<std::mutex> lock(patchDragMutex);
+      patchDragCursor = tool->getDeviceGlobalPos();
+      patchDragHeld = tool->getUserSwitch(1);
+      if (!patchDragHeld)
+        patchDragForce.zero();
+      springForce = patchDragForce;
+    }
+    const double magnitude = springForce.length();
+    if (maxPatchForce > 0.0 && magnitude > 0.0 && std::isfinite(magnitude)) {
+      if (magnitude > maxPatchForce)
+        springForce *= maxPatchForce / magnitude;
+      auto force = tool->getDeviceGlobalForce() + springForce;
+      const double total = force.length();
+      if (total > maxForce)
+        force *= maxForce / total;
+      tool->setDeviceGlobalForce(force);
+    }
 
     // send forces to haptic device
     tool->applyToDevice();

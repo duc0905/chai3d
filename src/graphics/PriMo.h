@@ -3,6 +3,7 @@
 #include "HalfEdge.h"
 #include "math/CVector3d.h"
 #include <mutex>
+#include <set>
 
 using chai3d::cMatrix3d;
 using chai3d::cVector3d;
@@ -20,6 +21,7 @@ struct PriMo_Face : public HE_Face {
   // TODO: calculate the weight
   float weight = 0.0f;
 
+  // Mesh-local pose: rotate about the origin, then translate.
   cVector3d translate;
   cVector3d rotate;
 
@@ -125,7 +127,23 @@ public:
 
   void LocalOptimize(unsigned int faceIdx);
 
-private:
+  struct PatchTransform {
+    cMatrix3d rotation = chai3d::cIdentity3d();
+    cVector3d offset{0.0, 0.0, 0.0};
+  };
+
+  // Fit a shared offset for all supplied faces at fixed rotations.
+  PatchTransform
+  FindOptimalPatchTranslation(const std::set<unsigned int> &faceIndices) const;
+
+  // Fit the supplied constrained faces. Apply as rotation * p + offset.
+  PatchTransform
+  FindOptimalPatchTransform(const std::set<unsigned int> &faceIndices) const;
+
+ private:
+  PatchTransform FitPatch(const std::set<unsigned int> &faceIndices,
+                          bool fitRotation) const;
+
   /**
    * L2 inner product as described in PriMo paper.
    *

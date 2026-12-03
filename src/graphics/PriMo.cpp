@@ -327,6 +327,108 @@ void PriMoMesh::GetPrismMesh(chai3d::cMesh &c3Mesh) const {
   c3Mesh.computeAllNormals();
 }
 
+PrimoOptimizer::PatchTransform PrimoOptimizer::FindOptimalPatchTranslation(
+    const std::set<unsigned int> &faceIndices) const {
+  return FitPatch(faceIndices, false);
+}
+
+PrimoOptimizer::PatchTransform PrimoOptimizer::FindOptimalPatchTransform(
+    const std::set<unsigned int> &faceIndices) const {
+  std::set<unsigned int> constrainedFaces;
+  for (auto faceIdx : faceIndices) {
+    if (faceIdx < mesh.faces.size() && mesh.faces[faceIdx].isConstrain)
+      constrainedFaces.insert(faceIdx);
+  }
+  return FitPatch(constrainedFaces, true);
+}
+
+PrimoOptimizer::PatchTransform PrimoOptimizer::FitPatch(
+    const std::set<unsigned int> &faceIndices, bool fitRotation) const {
+  PatchTransform result;
+  double totalWeight = 0.0;
+  Eigen::Vector3d originA = Eigen::Vector3d::Zero();
+  Eigen::Vector3d originB = Eigen::Vector3d::Zero();
+  Eigen::Vector3d sumA = Eigen::Vector3d::Zero();
+  Eigen::Vector3d sumB = Eigen::Vector3d::Zero();
+  Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
+
+  // Integrals of products of the bilinear corner basis functions.
+  static const Eigen::Matrix4d gram =
+      Eigen::Matrix4d{{4, 2, 2, 1}, {2, 4, 1, 2}, {2, 1, 4, 2}, {1, 2, 2, 4}} /
+      36.0;
+  constexpr std::array<unsigned int, 4> pairedCorner{1, 0, 3, 2};
+
+  for (auto faceIdx : faceIndices) {
+    if (faceIdx >= mesh.faces.size())
+      continue;
+    for (auto edgeIdx : GetEdges(mesh, faceIdx)) {
+      const auto pairIdx = mesh.edges[edgeIdx].pair;
+      // Unpaired mesh borders can retain the default pair index of zero.
+      if (pairIdx == edgeIdx || pairIdx >= mesh.edges.size() ||
+          mesh.edges[pairIdx].pair != edgeIdx)
+        continue;
+
+      const auto neighbor = mesh.edges[pairIdx].face;
+      if (neighbor >= mesh.faces.size() || faceIndices.contains(neighbor))
+        continue;
+      const double weight = mesh.faces[neighbor].weight;
+      if (weight <= 0.0 || !std::isfinite(weight))
+        continue;
+
+      auto a = mesh.GetPrismFace(edgeIdx);
+      auto b = mesh.GetPrismFace(pairIdx);
+      cVector3d centroidDelta{0.0, 0.0, 0.0};
+      for (unsigned int i = 0; i < 4; ++i)
+        centroidDelta += b[pairedCorner[i]] - a[i];
+      result.offset += (weight / 4.0) * centroidDelta;
+
+      if (fitRotation) {
+        if (totalWeight == 0.0) {
+          originA = a[0].eigen();
+          originB = b[pairedCorner[0]].eigen();
+        }
+        Eigen::Matrix<double, 3, 4> source, target;
+        for (unsigned int i = 0; i < 4; ++i) {
+          source.col(i) = a[i].eigen() - originA;
+          target.col(i) = b[pairedCorner[i]].eigen() - originB;
+        }
+        sumA += weight * source.rowwise().mean();
+        sumB += weight * target.rowwise().mean();
+        covariance.noalias() += weight * target * gram * source.transpose();
+      }
+      totalWeight += weight;
+    }
+  }
+
+  if (totalWeight == 0.0)
+    return result;
+
+  result.offset /= totalWeight;
+  if (fitRotation) {
+    const Eigen::Vector3d meanA = sumA / totalWeight;
+    const cVector3d centroidA(originA + meanA);
+    covariance.noalias() -= sumB * meanA.transpose();
+
+    const Eigen::JacobiSVD<Eigen::Matrix3d> svd(
+        covariance, Eigen::ComputeFullU | Eigen::ComputeFullV);
+    const auto &u = svd.matrixU();
+    const auto &v = svd.matrixV();
+    if (svd.rank() == 1) {
+      result.rotation = cMatrix3d(Eigen::Quaterniond::FromTwoVectors(
+                                      v.col(0), u.col(0)).toRotationMatrix());
+    } else if (svd.rank() >= 2) {
+      Eigen::Matrix3d correction = Eigen::Matrix3d::Identity();
+      if (u.determinant() * v.determinant() < 0.0)
+        correction(2, 2) = -1.0;
+      result.rotation = cMatrix3d(u * correction * v.transpose());
+    }
+
+    // Convert centroid displacement to translation after origin rotation.
+    result.offset += centroidA - result.rotation * centroidA;
+  }
+  return result;
+}
+
 void PrimoOptimizer::LocalOptimize(unsigned int faceIdx) {
   auto &face = mesh.faces[faceIdx];
   auto es = GetEdges(mesh, faceIdx);
@@ -457,7 +559,7 @@ void PrimoOptimizer::LocalOptimize(unsigned int faceIdx) {
 
   rotation.normalize();
 
-  Eigen::Matrix3d R = rotation.toRotationMatrix();
+  const Eigen::Matrix3d R_delta = rotation.toRotationMatrix();
 
   chai3d::cMatrix3d R_0_c3 =
       chai3d::cRotEulerRad(face.rotate(2), face.rotate(1), face.rotate(0),
@@ -467,7 +569,7 @@ void PrimoOptimizer::LocalOptimize(unsigned int faceIdx) {
     for (unsigned int y = 0; y < 3; y++)
       R_0(x, y) = R_0_c3(x, y);
 
-  R = R * R_0;
+  const Eigen::Matrix3d R = R_delta * R_0;
 
   double sy = std::hypot(R(0, 0), R(1, 0));
   double roll_x, pitch_y, yaw_z;
@@ -484,10 +586,7 @@ void PrimoOptimizer::LocalOptimize(unsigned int faceIdx) {
   }
   // End of AI code
 
-  cVector3d T_0 = face.translate;
-  cVector3d T_1 = T_0 + c_s - c_i;
-
-  face.translate = T_1;
+  face.translate = cMatrix3d(R_delta) * (face.translate - c_i) + c_s;
   face.rotate = {roll_x, pitch_y, yaw_z};
 }
 
@@ -567,15 +666,12 @@ chai3d::cVector3d
 PriMoMesh::GetDeformedLocalVec(const chai3d::cVector3d &restPos,
                                unsigned int faceIdx) const {
   auto &face = faces[faceIdx];
-  auto es = GetEdges(*this, faceIdx);
 
   chai3d::cMatrix3d rotMat =
       chai3d::cRotEulerRad(face.rotate(2), face.rotate(1), face.rotate(0),
                            chai3d::cEulerOrder::C_EULER_ORDER_ZYX);
 
-  chai3d::cVector3d centroid = face.centroid;
-
-  return rotMat * (restPos - centroid) + centroid;
+  return rotMat * restPos;
 }
 
 chai3d::cVector3d
