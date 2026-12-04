@@ -7,7 +7,11 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <map>
+#include <numbers>
 #include <queue>
+#include <set>
+#include <vector>
 
 namespace MyStuff {
 
@@ -51,24 +55,40 @@ void PriMoMesh::CalculateVertexNormals() {
 
 PriMoMesh::PriMoMesh(BasicHEMesh &heMesh) {
   verts.assign(heMesh.verts.size(), {});
-
   for (unsigned int i = 0; i < heMesh.verts.size(); i++) {
     verts[i].pos = heMesh.verts[i].pos;
     verts[i].edge = heMesh.verts[i].edge;
     verts[i].normal = {0.0f, 0.0f, 0.0f};
   }
 
-  edges = heMesh.edges;
+  edges.assign(heMesh.edges.size(), {});
+  for (unsigned int i = 0; i < heMesh.edges.size(); i++) {
+    edges[i].source = heMesh.edges[i].source;
+    edges[i].pair = heMesh.edges[i].pair;
+    edges[i].next = heMesh.edges[i].next;
+    edges[i].face = heMesh.edges[i].face;
+  }
 
   faces.assign(heMesh.faces.size(), {});
-
   for (unsigned int i = 0; i < heMesh.faces.size(); i++) {
     faces[i].edge = heMesh.faces[i].edge;
     faces[i].translate = {0.0f, 0.0f, 0.0f};
     faces[i].rotate = {0.0f, 0.0f, 0.0f};
+    faces[i].normal = {0.0f, 0.0f, 0.0f};
 
-    // TODO: calculate the weight
-    faces[i].weight = 1.0f;
+    unsigned int v0 = edges[faces[i].edge].source;
+    unsigned int v1 = edges[edges[faces[i].edge].next].source;
+    unsigned int v2 = edges[edges[edges[faces[i].edge].next].next].source;
+
+    cVector3d v01 = verts[v1].pos - verts[v0].pos;
+    cVector3d v02 = verts[v2].pos - verts[v0].pos;
+
+    faces[i].normal = v01;
+    faces[i].normal.cross(v02);
+
+    faces[i].area = faces[i].normal.length() / 2.0f;
+
+    faces[i].normal.normalize();
 
     auto es = GetEdges(*this, i);
     faces[i].centroid = {0.0f, 0.0f, 0.0f};
@@ -76,6 +96,18 @@ PriMoMesh::PriMoMesh(BasicHEMesh &heMesh) {
       faces[i].centroid += verts[edges[e].source].pos;
     }
     faces[i].centroid /= 3.0f;
+  }
+
+  for (unsigned int i = 0; i < heMesh.edges.size(); i++) {
+    auto &e_i = edges[i];
+    auto &e_j = edges[e_i.pair];
+    auto &f_i = faces[e_i.face];
+    auto &f_j = faces[e_j.face];
+    auto &p_i = verts[e_i.source].pos;
+    auto &p_j = verts[e_j.source].pos;
+    auto v_ij = p_j - p_i;
+
+    edges[i].weight = v_ij.dot(v_ij) / (f_i.area + f_j.area);
   }
 
   CalculateVertexNormals();
@@ -187,9 +219,213 @@ void PriMoMesh::UpdateChai3DMesh(chai3d::cMesh &c3Mesh, float toolRadius,
   c3Mesh.getCollisionDetector()->update();
 }
 
-void PriMoMesh::SubdivideFace(unsigned int faceIdx) {
+// std::vector<unsigned int>
+std::vector<unsigned int>
+PriMoMesh::GetFaceCount(std::set<unsigned int> &tbd) const {
   // TODO: implement
-  // auto &face = faces[faceIdx];
+  std::vector<unsigned int> count(faces.size(), 0);
+  // std::map<unsigned int, int> count;
+  std::queue<unsigned int> q;
+  for (auto selected_face : tbd) {
+    q.push(selected_face);
+  }
+
+  while (!q.empty()) {
+    auto curr_face = q.front();
+    q.pop();
+    count[curr_face] = 2;
+    // count.insert({curr_face, 2});
+
+    for (auto e : GetEdges(*this, curr_face)) {
+      auto fid = edges[edges[e].pair].face;
+      if (count[fid] == 2)
+        continue;
+      // if (count.contains(fid) && count.at(fid) == 2) {
+      //   continue;
+      // }
+
+      // count[fid] += 1;
+      if (++count[fid] == 2) {
+        q.push(fid);
+      }
+    }
+  }
+  return count;
+}
+
+unsigned int PriMoMesh::InsertMidPoint(unsigned int eid) {
+  unsigned int exid = eid;
+  unsigned int eyid = edges[exid].pair;
+
+  // new vertex, middle point
+  unsigned int nvid = verts.size();
+  auto &nv = verts.emplace_back();
+
+  std::array<unsigned int, 2> ps = {edges[exid].source, edges[eyid].source};
+  for (int i = 0; i < 2; i++) {
+    nv.pos += verts[ps[i]].pos;
+    nv.trude += verts[ps[i]].trude;
+    nv.normal += verts[ps[i]].normal;
+  }
+  nv.pos /= 2.0f;
+  nv.trude /= 2.0f;
+  nv.normal /= 2.0f;
+
+  // new edges
+  unsigned int expid = edges.size();
+  auto &exp = edges.emplace_back();
+  unsigned int eypid = edges.size();
+  auto &eyp = edges.emplace_back();
+  exp.source = nvid;
+  eyp.source = nvid;
+  exp.next = edges[exid].next;
+  eyp.next = edges[eyid].next;
+  edges[exid].next = expid;
+  edges[eyid].next = eypid;
+  edges[exid].pair = eypid;
+  exp.pair = eyid;
+  edges[eyid].pair = expid;
+  eyp.pair = exid;
+  return nvid;
+}
+
+unsigned int PriMoMesh::HandleBorderFace(unsigned int fid, unsigned int eid) {
+  unsigned int pid = edges[edges[edges[eid].next].next].source;
+  unsigned int exid = edges.size();
+  auto &ex = edges.emplace_back();
+  unsigned int eyid = edges.size();
+  auto &ey = edges.emplace_back();
+
+  unsigned int fxid = fid;
+  unsigned int fyid = faces.size();
+  auto &fy = faces.emplace_back();
+
+  unsigned int nvid = InsertMidPoint(eid);
+  ex.source = nvid;
+  ey.source = pid;
+  ex.next = edges[edges[ex.next].next].next;
+  ey.next = edges[eid].next;
+  edges[eid].next = exid;
+  edges[edges[ey.next].next].next = eyid;
+  ex.pair = eyid;
+  ey.pair = exid;
+  ex.face = fxid;
+  ey.face = fyid;
+  edges[ey.next].face = fyid;
+  edges[edges[ey.next].next].face = fyid;
+  fy.edge = eyid;
+  fy.normal = faces[fid].normal;
+  fy.isConstrain = faces[fid].isConstrain;
+  fy.rotate = faces[fid].rotate;
+  fy.centroid = {0.0f, 0.0f, 0.0f};
+
+  for (auto e : GetEdges(*this, fyid)) { // Calculate centroid
+    fy.centroid += verts[edges[e].source].pos;
+  }
+  fy.centroid /= 3.0f;
+  return nvid; // do we really need to
+}
+
+unsigned int PriMoMesh::HandleGrey(unsigned int eid) {
+  unsigned int nvid = InsertMidPoint(eid);
+  return nvid;
+}
+
+unsigned int PriMoMesh::HandleWhite(std::vector<unsigned int> &count,
+                                    std::vector<unsigned int> &visited,
+                                    unsigned int fid, unsigned int eid) {
+  // 0 - white, 1 gray, 2 black
+  visited[fid] = 0;
+  std::array<unsigned int, 3> vids; // new mid-edge vertex
+  auto es = GetEdges(*this, fid);
+  for (int i = 0; i < 3; i++) {
+    unsigned int neighbour_eid = edges[es[i]].pair;
+    unsigned int neighbour_fid = edges[neighbour_eid].face;
+    if (count[neighbour_fid] == 1) {
+      vids[i] = HandleBorderFace(neighbour_fid, neighbour_eid);
+    } else if (count[neighbour_fid] == 2) {
+      if (visited[neighbour_fid] == 0) { // white
+        vids[i] = HandleWhite(count, visited, neighbour_fid, neighbour_eid);
+      } else if (visited[neighbour_fid] == 1) { // grey
+        vids[i] = HandleGrey(neighbour_eid);
+      } else { // black
+        vids[i] = edges[edges[es[i]].next].source;
+      }
+    }
+  }
+
+  // connect the middle
+  auto &the_face = faces[fid];
+  std::array<unsigned int, 3> new_faces;
+  std::array<unsigned int, 3> inside_edges;
+  std::array<unsigned int, 3> outside_edges;
+
+  { // Construct new edges and faces
+    for (int i = 0; i < 3; i++) {
+      new_faces[i] = faces.size();
+      faces.emplace_back();
+    }
+
+    for (int i = 0; i < 3; i++) {
+      inside_edges[i] = edges.size();
+      edges.emplace_back();
+      outside_edges[i] = edges.size();
+      edges.emplace_back();
+    }
+  }
+
+  for (int i = 0; i < 3; i++) {
+    faces[new_faces[i]].edge = es[i];
+    faces[new_faces[i]].normal = faces[fid].normal;
+    faces[new_faces[i]].translate = faces[fid].translate;
+    faces[new_faces[i]].rotate = faces[fid].rotate;
+    faces[new_faces[i]].isConstrain = faces[fid].isConstrain;
+    // NOTE: Also magic
+    faces[new_faces[i]].area = faces[fid].area / 4.0f;
+    // NOTE: Magic
+    faces[new_faces[i]].centroid =
+        0.5f * (verts[edges[es[i]].source].pos + faces[fid].centroid);
+
+    auto vvvvvvv = verts[vids[i]].pos - verts[vids[(i + 2) % 3]].pos;
+    // NOTE: More magic
+    auto w = 0.5f * vvvvvvv.dot(vvvvvvv) / the_face.area;
+
+    edges[outside_edges[i]].source = vids[i];
+    edges[outside_edges[i]].next = edges[es[(i + 2) % 3]].next;
+    edges[outside_edges[i]].pair = inside_edges[i];
+    edges[outside_edges[i]].face = new_faces[i];
+
+    edges[inside_edges[i]].source = vids[(i + 2) % 3];
+    edges[inside_edges[i]].next = inside_edges[(i + 1) % 3];
+    edges[inside_edges[i]].pair = outside_edges[i];
+    edges[inside_edges[i]].face = fid;
+
+    edges[outside_edges[i]].weight = edges[inside_edges[i]].weight = w;
+  }
+
+  for (int i = 0; i < 3; i++) {
+    edges[es[i]].next = outside_edges[i];
+  }
+
+  faces[fid].edge = inside_edges[0];
+
+  return edges[edges[eid].next].source;
+}
+
+void PriMoMesh::SubdivideFaces(std::set<unsigned int> &tbd) {
+  std::vector<unsigned int> visited(faces.size(), 0);
+  auto count = GetFaceCount(tbd);
+
+  for (int i = 0; i < faces.size(); i++) {
+    if (count[i] == 2 && visited[i] == 0) {
+      HandleWhite(count, visited, i, 0);
+    }
+  }
+
+  subdivided = true;
+}
+
+void PriMoMesh::SubdivideFaceWithCentroid(unsigned int faceIdx) {
 
   std::array<unsigned int, 3> inward_edges;
   std::array<unsigned int, 3> outward_edges;
@@ -240,8 +476,8 @@ void PriMoMesh::SubdivideFace(unsigned int faceIdx) {
     faces[new_faces[i]].translate = faces[faceIdx].translate;
     faces[new_faces[i]].rotate = faces[faceIdx].rotate;
     faces[new_faces[i]].isConstrain = faces[faceIdx].isConstrain;
-    faces[new_faces[i]].weight = faces[faceIdx].weight;
     faces[new_faces[i]].centroid = {0.0f, 0.0f, 0.0f};
+
     for (auto e : GetEdges(*this, new_faces[i])) { // Calculate centroid
       faces[new_faces[i]].centroid += verts[edges[e].source].pos;
     }
@@ -260,26 +496,6 @@ void PriMoMesh::SubdivideFace(unsigned int faceIdx) {
     edges[es[i]].next = inward_edges[i];
     edges[es[i]].face = new_faces[i];
   }
-  //
-  // unsigned int new_eid = edges.size();
-  // for (unsigned int i = 0; i < 6; i++) {
-  //   edges.emplace_back();
-  //   edges[new_eid + i].face = faceIdx;
-  // }
-  //
-  // for (unsigned int i = 0; i < 3; i++) {
-  //   // create new pair of edges at edge.src
-  //   auto &new_edge = edges[new_eid];
-  //   auto &new_edge_pair = edges[new_eid + 1];
-  //   new_edge.next = es[i];
-  //   new_edge.pair = new_eid + 1;
-  //   new_edge.source = new_vIdx;
-  //   new_edge_pair.next = es[i];
-  //   new_edge.pair = new_eid;
-  //   new_edge_pair.source = edges[es[i]].source;
-  //
-  //   // update
-  // }
 }
 
 void PriMoMesh::GetPrismMesh(chai3d::cMesh &c3Mesh) const {
@@ -342,8 +558,9 @@ PrimoOptimizer::PatchTransform PrimoOptimizer::FindOptimalPatchTransform(
   return FitPatch(constrainedFaces, true);
 }
 
-PrimoOptimizer::PatchTransform PrimoOptimizer::FitPatch(
-    const std::set<unsigned int> &faceIndices, bool fitRotation) const {
+PrimoOptimizer::PatchTransform
+PrimoOptimizer::FitPatch(const std::set<unsigned int> &faceIndices,
+                         bool fitRotation) const {
   PatchTransform result;
   double totalWeight = 0.0;
   Eigen::Vector3d originA = Eigen::Vector3d::Zero();
@@ -371,7 +588,8 @@ PrimoOptimizer::PatchTransform PrimoOptimizer::FitPatch(
       const auto neighbor = mesh.edges[pairIdx].face;
       if (neighbor >= mesh.faces.size() || faceIndices.contains(neighbor))
         continue;
-      const double weight = mesh.faces[neighbor].weight;
+
+      const double weight = mesh.edges[edgeIdx].weight;
       if (weight <= 0.0 || !std::isfinite(weight))
         continue;
 
@@ -414,8 +632,9 @@ PrimoOptimizer::PatchTransform PrimoOptimizer::FitPatch(
     const auto &u = svd.matrixU();
     const auto &v = svd.matrixV();
     if (svd.rank() == 1) {
-      result.rotation = cMatrix3d(Eigen::Quaterniond::FromTwoVectors(
-                                      v.col(0), u.col(0)).toRotationMatrix());
+      result.rotation =
+          cMatrix3d(Eigen::Quaterniond::FromTwoVectors(v.col(0), u.col(0))
+                        .toRotationMatrix());
     } else if (svd.rank() >= 2) {
       Eigen::Matrix3d correction = Eigen::Matrix3d::Identity();
       if (u.determinant() * v.determinant() < 0.0)
@@ -445,7 +664,7 @@ void PrimoOptimizer::LocalOptimize(unsigned int faceIdx) {
     auto &edge = mesh.edges[eid];
     auto &pair_edge = mesh.edges[edge.pair];
     auto &pair_face = mesh.faces[pair_edge.face];
-    double w_ij = pair_face.weight;
+    double w_ij = edge.weight;
 
     // Prism face on this face
     auto a = mesh.GetPrismFace(eid);
@@ -463,7 +682,7 @@ void PrimoOptimizer::LocalOptimize(unsigned int faceIdx) {
     auto &edge = mesh.edges[eid];
     auto &pair_edge = mesh.edges[edge.pair];
     auto &pair_face = mesh.faces[pair_edge.face];
-    double w_ij = pair_face.weight;
+    double w_ij = edge.weight;
 
     // Prism face on this face
     auto a = mesh.GetPrismFace(eid);
@@ -489,7 +708,7 @@ void PrimoOptimizer::LocalOptimize(unsigned int faceIdx) {
     auto &edge = mesh.edges[eid];
     auto &pair_edge = mesh.edges[edge.pair];
     auto &pair_face = mesh.faces[pair_edge.face];
-    double w_ij = pair_face.weight;
+    double w_ij = edge.weight;
 
     // Prism face on this face
     auto a = mesh.GetPrismFace(eid);

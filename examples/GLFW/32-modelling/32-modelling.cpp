@@ -60,6 +60,7 @@
 #include <cmath>
 #include <mutex>
 #include <set>
+#include <vector>
 
 #include "graphics/HalfEdge.h"
 #include "world/CMultiMesh.h"
@@ -254,9 +255,7 @@ void MyImGuiControlPanel() {
   }
 
   if (ImGui::Button("Subdivide selected faces")) {
-    for (auto faceIdx : selectedTrianglesIndices) {
-      primoMesh.SubdivideFace(faceIdx);
-    }
+    primoMesh.SubdivideFaces(selectedTrianglesIndices);
   }
 
   if (selectedTrianglesIndices.size() > 0) {

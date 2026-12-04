@@ -4,6 +4,7 @@
 #include "math/CVector3d.h"
 #include <mutex>
 #include <set>
+#include <vector>
 
 using chai3d::cMatrix3d;
 using chai3d::cVector3d;
@@ -15,20 +16,24 @@ struct PriMo_Vertex : public HE_Vertex {
   cVector3d normal;
 };
 
+struct PriMo_Edge : public HE_Edge {
+  double weight = 1.0f;
+};
+
 struct PriMo_Face : public HE_Face {
   bool isConstrain = false;
 
-  // TODO: calculate the weight
-  float weight = 0.0f;
+  double area = 1.0f;
 
   // Mesh-local pose: rotate about the origin, then translate.
   cVector3d translate;
   cVector3d rotate;
 
   cVector3d centroid;
+  cVector3d normal;
 };
 
-class PriMoMesh : public HE_Mesh<PriMo_Vertex, HE_Edge, PriMo_Face> {
+class PriMoMesh : public HE_Mesh<PriMo_Vertex, PriMo_Edge, PriMo_Face> {
 public:
   PriMoMesh() = default;
 
@@ -39,7 +44,9 @@ public:
   void UpdateChai3DMesh(chai3d::cMesh &c3Mesh, float toolRadius,
                         bool stitch = false);
 
-  void SubdivideFace(unsigned int faceIdx);
+  void SubdivideFaces(std::set<unsigned int> &);
+
+  void SubdivideFaceWithCentroid(unsigned int faceIdx);
 
   /**
    * Helper function to get the 4 points on the prism faces.
@@ -79,6 +86,19 @@ public:
   chai3d::cVector3d GetDeformedFaceCentroid(unsigned int faceIdx) const;
 
   void CalculateVertexNormals();
+
+private:
+  std::vector<unsigned int> GetFaceCount(std::set<unsigned int> &tbd) const;
+
+  unsigned int InsertMidPoint(unsigned int eid);
+
+  unsigned int HandleBorderFace(unsigned int fid, unsigned int eid);
+
+  unsigned int HandleGrey(unsigned int eid);
+
+  unsigned int HandleWhite(std::vector<unsigned int> &count,
+                           std::vector<unsigned int> &visited, unsigned int fid,
+                           unsigned int eid);
 
 public:
   bool subdivided = false;
@@ -140,7 +160,7 @@ public:
   PatchTransform
   FindOptimalPatchTransform(const std::set<unsigned int> &faceIndices) const;
 
- private:
+private:
   PatchTransform FitPatch(const std::set<unsigned int> &faceIndices,
                           bool fitRotation) const;
 
