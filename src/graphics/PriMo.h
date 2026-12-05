@@ -100,6 +100,8 @@ private:
                            std::vector<unsigned int> &visited, unsigned int fid,
                            unsigned int eid);
 
+  void CalculateWeight(unsigned int eid);
+
 public:
   bool subdivided = false;
 };

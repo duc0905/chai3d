@@ -172,8 +172,8 @@ MyStuff::PriMoMesh primoMesh;
 MyStuff::PrimoOptimizer optimizer(primoMesh);
 
 // Only for rendering purposes
-chai3d::cMesh myMesh;
-chai3d::cMesh prismMesh;
+chai3d::cMesh *myMesh;
+chai3d::cMesh *prismMesh;
 std::mutex updating;
 
 constexpr double patchSpringGain = 5.0;
@@ -259,6 +259,7 @@ void MyImGuiControlPanel() {
   }
 
   if (selectedTrianglesIndices.size() > 0) {
+    ImGui::Text("Selected face: %d", (*selectedTrianglesIndices.begin()));
     ImGui::SliderScalarN(
         "Face translation", ImGuiDataType_Double,
         &primoMesh.faces[(*selectedTrianglesIndices.begin())].translate, 3,
@@ -271,23 +272,23 @@ void MyImGuiControlPanel() {
 
   ImGui::End();
 
-  ImGui::Begin("Obj inspection");
-
-  for (unsigned int i = 0; i < myMesh.m_vertices->getNumElements(); i++) {
-    auto pos = myMesh.m_vertices->getLocalPos(i);
-    ImGui::Text("[%d]: %.3f %.3f %.3f", i, pos(0), pos(1), pos(2));
-  }
-
-  ImGui::End();
-
-  ImGui::Begin("Tool inspector");
-
-  auto tool_pos = tool->getDeviceGlobalPos();
-
-  ImGui::Text("Tool pos: %.3f, %.3f, %.3f", tool_pos(0), tool_pos(1),
-              tool_pos(2));
-
-  ImGui::End();
+  // ImGui::Begin("Obj inspection");
+  //
+  // for (unsigned int i = 0; i < myMesh->m_vertices->getNumElements(); i++) {
+  //   auto pos = myMesh->m_vertices->getLocalPos(i);
+  //   ImGui::Text("[%d]: %.3f %.3f %.3f", i, pos(0), pos(1), pos(2));
+  // }
+  //
+  // ImGui::End();
+  //
+  // ImGui::Begin("Tool inspector");
+  //
+  // auto tool_pos = tool->getDeviceGlobalPos();
+  //
+  // ImGui::Text("Tool pos: %.3f, %.3f, %.3f", tool_pos(0), tool_pos(1),
+  //             tool_pos(2));
+  //
+  // ImGui::End();
 }
 
 //------------------------------------------------------------------------------
@@ -606,8 +607,8 @@ int main(int argc, char *argv[]) {
   objectMM->m_name = "My multi mesh";
 
   bool loadSuccess = objectMM->loadFromFile(
-      RESOURCE_PATH("../resources/models/donut/donut.obj"));
-  // RESOURCE_PATH("../resources/models/cube/cube.obj"));
+      // RESOURCE_PATH("../resources/models/donut/donut.obj"));
+      RESOURCE_PATH("../resources/models/cube/cube.obj"));
   // NOTE: Bunny has holes, current implementation does not support yet
   // RESOURCE_PATH("../resources/models/bunny/bunny-res4.3ds"));
   // RESOURCE_PATH("../resources/models/tooth/tooth.obj"));
@@ -639,24 +640,27 @@ int main(int argc, char *argv[]) {
   // works
   // MyStuff::Primo2Chai3DMesh(primoMesh, myMesh);
 
-  myMesh.setVertexColor({0.1f, 0.7f, 0.2f});
+  myMesh = new chai3d::cMesh();
+  prismMesh = new chai3d::cMesh();
+
+  myMesh->setVertexColor({0.1f, 0.7f, 0.2f});
 
   // set the position of the object at the center of the world
-  myMesh.setLocalPos(0.0, 0.0, 0.0);
+  myMesh->setLocalPos(0.0, 0.0, 0.0);
 
-  // myMesh.rotateAboutLocalAxisRad({1.0, 0.0, 0.0}, 3.14 / 4.0);
-  // myMesh.rotateAboutLocalAxisRad({0.0, 1.0, 0.0}, 3.14 / 4.0);
+  // myMesh->rotateAboutLocalAxisRad({1.0, 0.0, 0.0}, 3.14 / 4.0);
+  // myMesh->rotateAboutLocalAxisRad({0.0, 1.0, 0.0}, 3.14 / 4.0);
 
   // Since we want to see our polygons from both sides, we disable culling.
-  myMesh.setUseCulling(false);
+  myMesh->setUseCulling(false);
 
   // we indicate that we ware rendering triangles by using specific colors for
   // each of them (see above)
-  myMesh.setUseVertexColors(true);
+  myMesh->setUseVertexColors(true);
 
   // add object to world
-  world->addChild(&myMesh);
-  world->addChild(&prismMesh);
+  world->addChild(myMesh);
+  world->addChild(prismMesh);
 
   unselectColor.setGreen();
   selectColor.setRed();
@@ -695,12 +699,12 @@ int main(int argc, char *argv[]) {
   // create a viewport to display the scene.
   viewport = new cViewport(camera, contentScaleW, contentScaleH);
 
-  primoMesh.ToChai3DMesh(myMesh, toolRadius);
+  primoMesh.ToChai3DMesh(*myMesh, toolRadius);
   // compute a boundary box
-  myMesh.computeBoundaryBox(true);
+  myMesh->computeBoundaryBox(true);
 
   // compute collision detection algorithm
-  myMesh.createAABBCollisionDetector(toolRadius);
+  myMesh->createAABBCollisionDetector(toolRadius);
 
   //--------------------------------------------------------------------------
   // START HAPTIC SIMULATION THREAD
@@ -725,7 +729,7 @@ int main(int argc, char *argv[]) {
     }
 
     updating.lock();
-    primoMesh.UpdateChai3DMesh(myMesh, toolRadius, stitch);
+    primoMesh.UpdateChai3DMesh(*myMesh, toolRadius, stitch);
     updating.unlock();
 
     processInput();
@@ -948,7 +952,7 @@ void processInput(void) {
   hoveredTrianglesIndices.clear();
 
   // NOTE: Highlight hovering triangles
-  if (touchPoint->isInContact(&myMesh)) {
+  if (touchPoint->isInContact(myMesh)) {
     auto nEvents = touchPoint->getNumCollisionEvents();
 
     for (unsigned int i = 0; i < nEvents; i++) {
@@ -995,7 +999,7 @@ void processInput(void) {
   static cVector3d dragStart;
   static cVector3d dragEnd;
 
-  myMesh.getCollisionDetector();
+  myMesh->getCollisionDetector();
 
   if (button0 && !lastframe_btn0) { // First time pressss
     dragStart = tool->getDeviceGlobalPos();
@@ -1003,16 +1007,17 @@ void processInput(void) {
     // TODO: Render the box
     dragEnd = tool->getDeviceGlobalPos();
 
-    auto T = myMesh.getGlobalTransform();
+    auto T = myMesh->getGlobalTransform();
 
     chai3d::cCollisionAABBBox selectionBox;
     selectionBox.enclose(dragStart);
     selectionBox.enclose(dragEnd);
 
-    const auto &triangles = myMesh.m_triangles;
-    const auto &vertices = myMesh.m_vertices;
+    const auto &triangles = myMesh->m_triangles;
+    const auto &vertices = myMesh->m_vertices;
 
-    for (unsigned int faceId = 0; faceId < myMesh.getNumTriangles(); ++faceId) {
+    for (unsigned int faceId = 0; faceId < myMesh->getNumTriangles();
+         ++faceId) {
       const auto p0 =
           T * vertices->getLocalPos(triangles->getVertexIndex0(faceId));
       const auto p1 =
@@ -1032,19 +1037,20 @@ void processInput(void) {
   } else if (!button0 && lastframe_btn0) {
     dragEnd = tool->getDeviceGlobalPos();
 
-    auto T = myMesh.getGlobalTransform();
+    auto T = myMesh->getGlobalTransform();
 
     chai3d::cCollisionAABBBox selectionBox;
     selectionBox.enclose(dragStart);
     selectionBox.enclose(dragEnd);
 
-    const auto &triangles = myMesh.m_triangles;
-    const auto &vertices = myMesh.m_vertices;
+    const auto &triangles = myMesh->m_triangles;
+    const auto &vertices = myMesh->m_vertices;
 
     if (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) != GLFW_PRESS)
       selectedTrianglesIndices.clear();
 
-    for (unsigned int faceId = 0; faceId < myMesh.getNumTriangles(); ++faceId) {
+    for (unsigned int faceId = 0; faceId < myMesh->getNumTriangles();
+         ++faceId) {
       const auto p0 =
           T * vertices->getLocalPos(triangles->getVertexIndex0(faceId));
       const auto p1 =
@@ -1064,7 +1070,7 @@ void processInput(void) {
   }
 
   if (button1) { // Move selected triangles
-    const auto meshRotation = myMesh.getLocalRot();
+    const auto meshRotation = myMesh->getLocalRot();
     if (btn1_repeat) {
       const auto motion =
           cTranspose(meshRotation) * (dragCursor - lastDragCursor);
@@ -1103,7 +1109,8 @@ void processInput(void) {
       const auto motion = dragCursor - lastDragCursor;
       // The model's ZXY transform uses component 2 for Z and component 0 for Y.
       objectRotation(2) = std::remainder(
-          objectRotation(2) + rotationGain * motion.dot(camera->getRightVector()),
+          objectRotation(2) +
+              rotationGain * motion.dot(camera->getRightVector()),
           2.0 * C_PI);
       objectRotation(0) = std::remainder(
           objectRotation(0) - rotationGain * motion.dot(camera->getUpVector()),
@@ -1154,12 +1161,12 @@ void renderGraphics(void) {
       objectRotation(2), objectRotation(1), objectRotation(0),
       chai3d::cEulerOrder::C_EULER_ORDER_ZXY);
 
-  myMesh.setShowEnabled(showMesh);
+  myMesh->setShowEnabled(showMesh);
   if (showMesh) {
     // Update triangle colors
-    auto nTriangles = myMesh.getNumTriangles();
+    auto nTriangles = myMesh->getNumTriangles();
     for (unsigned int i = 0; i < nTriangles; i++) {
-      auto &triangles = myMesh.m_triangles;
+      auto &triangles = myMesh->m_triangles;
 
       unsigned int index0 = triangles->getVertexIndex0(i);
       unsigned int index1 = triangles->getVertexIndex1(i);
@@ -1188,17 +1195,17 @@ void renderGraphics(void) {
       }
     }
 
-    myMesh.setLocalPos(objectTranslation);
-    myMesh.setLocalRot(rotMat);
+    myMesh->setLocalPos(objectTranslation);
+    myMesh->setLocalRot(rotMat);
   }
 
-  prismMesh.setShowEnabled(showPrisms);
+  prismMesh->setShowEnabled(showPrisms);
   if (showPrisms) {
-    primoMesh.GetPrismMesh(prismMesh);
+    primoMesh.GetPrismMesh(*prismMesh);
 
-    prismMesh.setWireMode(true);
-    prismMesh.setLocalPos(objectTranslation);
-    prismMesh.setLocalRot(rotMat);
+    prismMesh->setWireMode(true);
+    prismMesh->setLocalPos(objectTranslation);
+    prismMesh->setLocalRot(rotMat);
   }
 
   // update shadow maps (if any)

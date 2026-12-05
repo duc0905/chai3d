@@ -119,9 +119,9 @@ void PriMoMesh::ToChai3DMesh(chai3d::cMesh &c3Mesh, float toolRadius) {
   size_t nVerts = faces.size() * 3;
   size_t nTriangles = faces.size();
 
-  c3Mesh.m_vertices->newVertices(nVerts);
-
   unsigned int vIdx = 0;
+
+  c3Mesh.m_vertices->newVertices(nVerts);
 
   for (unsigned int i = 0; i < nTriangles; i++) {
     for (auto edgeIdx : GetEdges(*this, i)) {
@@ -222,7 +222,6 @@ void PriMoMesh::UpdateChai3DMesh(chai3d::cMesh &c3Mesh, float toolRadius,
 // std::vector<unsigned int>
 std::vector<unsigned int>
 PriMoMesh::GetFaceCount(std::set<unsigned int> &tbd) const {
-  // TODO: implement
   std::vector<unsigned int> count(faces.size(), 0);
   // std::map<unsigned int, int> count;
   std::queue<unsigned int> q;
@@ -240,9 +239,6 @@ PriMoMesh::GetFaceCount(std::set<unsigned int> &tbd) const {
       auto fid = edges[edges[e].pair].face;
       if (count[fid] == 2)
         continue;
-      // if (count.contains(fid) && count.at(fid) == 2) {
-      //   continue;
-      // }
 
       // count[fid] += 1;
       if (++count[fid] == 2) {
@@ -259,71 +255,109 @@ unsigned int PriMoMesh::InsertMidPoint(unsigned int eid) {
 
   // new vertex, middle point
   unsigned int nvid = verts.size();
-  auto &nv = verts.emplace_back();
+  verts.emplace_back();
+  auto &nv = verts[nvid];
 
-  std::array<unsigned int, 2> ps = {edges[exid].source, edges[eyid].source};
-  for (int i = 0; i < 2; i++) {
-    nv.pos += verts[ps[i]].pos;
-    nv.trude += verts[ps[i]].trude;
-    nv.normal += verts[ps[i]].normal;
-  }
-  nv.pos /= 2.0f;
-  nv.trude /= 2.0f;
-  nv.normal /= 2.0f;
+  nv.pos =
+      (verts[edges[exid].source].pos + verts[edges[eyid].source].pos) / 2.0f;
+  nv.trude =
+      (verts[edges[exid].source].trude + verts[edges[eyid].source].trude) /
+      2.0f;
+  nv.normal =
+      (verts[edges[exid].source].normal + verts[edges[eyid].source].normal) /
+      2.0f;
 
   // new edges
   unsigned int expid = edges.size();
-  auto &exp = edges.emplace_back();
-  unsigned int eypid = edges.size();
-  auto &eyp = edges.emplace_back();
-  exp.source = nvid;
-  eyp.source = nvid;
+  unsigned int eypid = edges.size() + 1;
+  edges.emplace_back();
+  edges.emplace_back();
+  auto &exp = edges[expid];
+  auto &eyp = edges[eypid];
+
+  exp.source = eyp.source = nvid;
+
   exp.next = edges[exid].next;
   eyp.next = edges[eyid].next;
   edges[exid].next = expid;
   edges[eyid].next = eypid;
+
   edges[exid].pair = eypid;
   exp.pair = eyid;
   edges[eyid].pair = expid;
   eyp.pair = exid;
+
+  exp.face = edges[exid].face;
+  eyp.face = edges[eyid].face;
+
   return nvid;
 }
 
 unsigned int PriMoMesh::HandleBorderFace(unsigned int fid, unsigned int eid) {
-  unsigned int pid = edges[edges[edges[eid].next].next].source;
-  unsigned int exid = edges.size();
-  auto &ex = edges.emplace_back();
-  unsigned int eyid = edges.size();
-  auto &ey = edges.emplace_back();
+  auto pid = edges[edges[edges[eid].next].next].source;
 
-  unsigned int fxid = fid;
-  unsigned int fyid = faces.size();
-  auto &fy = faces.emplace_back();
+  const auto fxid = fid;
+  const auto fyid = faces.size();
 
-  unsigned int nvid = InsertMidPoint(eid);
+  faces.emplace_back();
+
+  auto &fx = faces[fxid];
+  auto &fy = faces[fyid];
+
+  auto nvid = InsertMidPoint(eid);
+
+  const auto exid = edges.size();
+  const auto eyid = edges.size() + 1;
+
+  edges.emplace_back();
+  edges.emplace_back();
+  auto &ex = edges[exid];
+  auto &ey = edges[eyid];
+
+  const auto bx = eid;
+  const auto by = edges[bx].next;
+  const auto ty = edges[by].next;
+  const auto tx = edges[ty].next;
+
   ex.source = nvid;
   ey.source = pid;
-  ex.next = edges[edges[ex.next].next].next;
-  ey.next = edges[eid].next;
-  edges[eid].next = exid;
-  edges[edges[ey.next].next].next = eyid;
+  ex.next = tx;
+  ey.next = by;
+  edges[bx].next = exid;
+  edges[ty].next = eyid;
   ex.pair = eyid;
   ey.pair = exid;
-  ex.face = fxid;
-  ey.face = fyid;
-  edges[ey.next].face = fyid;
-  edges[edges[ey.next].next].face = fyid;
-  fy.edge = eyid;
-  fy.normal = faces[fid].normal;
-  fy.isConstrain = faces[fid].isConstrain;
-  fy.rotate = faces[fid].rotate;
-  fy.centroid = {0.0f, 0.0f, 0.0f};
+  ex.face = edges[bx].face = edges[tx].face = fxid;
+  ey.face = edges[by].face = edges[ty].face = fyid;
 
+  fx.edge = exid;
+  fy.edge = eyid;
+
+  fy.normal = fx.normal;
+  fy.isConstrain = fx.isConstrain;
+  fy.rotate = fx.rotate;
+  fy.translate = fx.translate;
+  fx.area = fy.area = fx.area / 2.0f;
+
+  fy.centroid = {0.0f, 0.0f, 0.0f};
   for (auto e : GetEdges(*this, fyid)) { // Calculate centroid
     fy.centroid += verts[edges[e].source].pos;
   }
   fy.centroid /= 3.0f;
-  return nvid; // do we really need to
+
+  fx.centroid = {0.0f, 0.0f, 0.0f};
+  for (auto e : GetEdges(*this, fxid)) { // Calculate centroid
+    fx.centroid += verts[edges[e].source].pos;
+  }
+  fx.centroid /= 3.0f;
+
+  CalculateWeight(exid);
+  CalculateWeight(bx);
+  edges[by].weight = edges[edges[by].pair].weight = edges[bx].weight;
+  CalculateWeight(tx);
+  CalculateWeight(ty);
+
+  return nvid;
 }
 
 unsigned int PriMoMesh::HandleGrey(unsigned int eid) {
@@ -334,19 +368,21 @@ unsigned int PriMoMesh::HandleGrey(unsigned int eid) {
 unsigned int PriMoMesh::HandleWhite(std::vector<unsigned int> &count,
                                     std::vector<unsigned int> &visited,
                                     unsigned int fid, unsigned int eid) {
-  // 0 - white, 1 gray, 2 black
-  visited[fid] = 0;
+  //  0 - white, 1 gray, 2 black
+  visited[fid] = 1;
   std::array<unsigned int, 3> vids; // new mid-edge vertex
   auto es = GetEdges(*this, fid);
+  std::array<unsigned int, 3> fids = GetIncidentFaces(*this, fid);
+
   for (int i = 0; i < 3; i++) {
-    unsigned int neighbour_eid = edges[es[i]].pair;
-    unsigned int neighbour_fid = edges[neighbour_eid].face;
-    if (count[neighbour_fid] == 1) {
-      vids[i] = HandleBorderFace(neighbour_fid, neighbour_eid);
-    } else if (count[neighbour_fid] == 2) {
-      if (visited[neighbour_fid] == 0) { // white
-        vids[i] = HandleWhite(count, visited, neighbour_fid, neighbour_eid);
-      } else if (visited[neighbour_fid] == 1) { // grey
+    auto neighbour_eid = edges[es[i]].pair;
+
+    if (count[fids[i]] == 1) {
+      vids[i] = HandleBorderFace(fids[i], neighbour_eid);
+    } else if (count[fids[i]] == 2) {
+      if (visited[fids[i]] == 0) { // white
+        vids[i] = HandleWhite(count, visited, fids[i], neighbour_eid);
+      } else if (visited[fids[i]] == 1) { // grey
         vids[i] = HandleGrey(neighbour_eid);
       } else { // black
         vids[i] = edges[edges[es[i]].next].source;
@@ -404,19 +440,39 @@ unsigned int PriMoMesh::HandleWhite(std::vector<unsigned int> &count,
   }
 
   for (int i = 0; i < 3; i++) {
+    edges[edges[es[i]].next].face = new_faces[(i + 1) % 3];
     edges[es[i]].next = outside_edges[i];
+    edges[es[i]].face = new_faces[i];
   }
 
   faces[fid].edge = inside_edges[0];
 
+  visited[fid] = 2;
+
   return edges[edges[eid].next].source;
+}
+
+void PriMoMesh::CalculateWeight(unsigned int eid) {
+  auto &e_i = edges[eid];
+  auto &e_j = edges[e_i.pair];
+  const auto p1 = verts[e_i.source].pos;
+  const auto p2 = verts[e_j.source].pos;
+
+  const auto f_i = faces[e_i.face].area;
+  const auto f_j = faces[e_j.face].area;
+
+  const double e2 = (p1 - p2).dot(p1 - p2);
+  const double denom = f_i + f_j;
+
+  e_i.weight = e_j.weight = e2 / denom;
 }
 
 void PriMoMesh::SubdivideFaces(std::set<unsigned int> &tbd) {
   std::vector<unsigned int> visited(faces.size(), 0);
   auto count = GetFaceCount(tbd);
+  int nFaces = faces.size();
 
-  for (int i = 0; i < faces.size(); i++) {
+  for (int i = 0; i < nFaces; i++) {
     if (count[i] == 2 && visited[i] == 0) {
       HandleWhite(count, visited, i, 0);
     }
@@ -432,7 +488,8 @@ void PriMoMesh::SubdivideFaceWithCentroid(unsigned int faceIdx) {
   std::array<unsigned int, 3> new_faces;
 
   unsigned int new_vIdx = verts.size();
-  auto &nv = verts.emplace_back();
+  verts.emplace_back();
+  auto &nv = verts[new_vIdx];
 
   subdivided = true;
 
@@ -605,6 +662,7 @@ PrimoOptimizer::FitPatch(const std::set<unsigned int> &faceIndices,
           originA = a[0].eigen();
           originB = b[pairedCorner[0]].eigen();
         }
+
         Eigen::Matrix<double, 3, 4> source, target;
         for (unsigned int i = 0; i < 4; ++i) {
           source.col(i) = a[i].eigen() - originA;
