@@ -371,8 +371,8 @@ int main(int argc, char *argv[]) {
   int y = 0.5 * (mode->height - windowH);
 
   // set OpenGL version
-  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2);
-  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
 
   // enable double buffering
   glfwWindowHint(GLFW_DOUBLEBUFFER, GLFW_TRUE);
@@ -474,6 +474,8 @@ int main(int argc, char *argv[]) {
   ImGui_ImplGlfw_InitForOpenGL(window, true);
   const char *glsl_version = nullptr;
   ImGui_ImplOpenGL3_Init(glsl_version);
+
+  std::cout << "GLFL version: " << glsl_version << std::endl;
 
   bool show_another_window = false;
   ImVec4 clear_color = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
@@ -705,6 +707,13 @@ int main(int argc, char *argv[]) {
 
   // compute collision detection algorithm
   myMesh->createAABBCollisionDetector(toolRadius);
+
+  prismMesh->setWireMode(true);
+  prismMesh->setShowEdges(true);
+  prismMesh->setEdgeLineWidth(5.0f);
+  prismMesh->setUseVertexColors(true);
+  prismMesh->setUseMaterial(false);
+  prismMesh->setUseTexture(false);
 
   //--------------------------------------------------------------------------
   // START HAPTIC SIMULATION THREAD
@@ -968,33 +977,6 @@ void processInput(void) {
 
   static cVector3d lastCursorPos = tool->getDeviceGlobalPos();
 
-  // // Select and & select triangles
-  // if (button0 && !btn0_repeat) {
-  //   // Pressing the button, so (un)select hovering triangle
-  //   // On buttton press
-  // if (touchPoint->isInContact(&myMesh)) {
-  // auto nEvents = touchPoint->getNumCollisionEvents();
-  //
-  //     for (unsigned int i = 0; i < nEvents; i++) {
-  //       auto event = touchPoint->getCollisionEvent(i);
-  //
-  //       if (event->m_object && event->m_index > -1) {
-  //         auto index = event->m_index;
-  //
-  //         if (selectedTrianglesIndices.find(event->m_index) ==
-  //             selectedTrianglesIndices.end()) {
-  //           selectedTrianglesIndices.insert(index);
-  //         } else {
-  //           selectedTrianglesIndices.erase(index);
-  //         }
-  //       }
-  //     }
-  //   } else {
-  //     selectedTrianglesIndices.clear();
-  //   }
-  // } else
-  //
-
   // for selection box
   static cVector3d dragStart;
   static cVector3d dragEnd;
@@ -1069,7 +1051,7 @@ void processInput(void) {
     }
   }
 
-  if (button1) { // Move selected triangles
+  if (button1) { // Move selected faces
     const auto meshRotation = myMesh->getLocalRot();
     if (btn1_repeat) {
       const auto motion =
@@ -1085,7 +1067,7 @@ void processInput(void) {
     const std::lock_guard<std::mutex> lock(patchDragMutex);
     if (patchDragHeld)
       patchDragForce = force;
-  } else if (button2) {
+  } else if (button2) { // Rotate selected faces
     if (btn2_repeat) {
       // Move the triangles
       cVector3d cursorPos = tool->getDeviceGlobalPos();
@@ -1093,17 +1075,13 @@ void processInput(void) {
 
       cVector3d rotAngle = dp;
 
-      // cMatrix3d rotMat =
-      //     cRotEulerDeg(rotAngle.get(2), rotAngle.get(1), rotAngle.get(0),
-      //                  chai3d::C_EULER_ORDER_ZYX);
-
       // Move the triangles
       for (auto index : selectedTrianglesIndices) {
         // NOTE: Old code rotating the graphical mesh
         primoMesh.faces[index].rotate += rotAngle;
       }
     }
-  } else if (button3) {
+  } else if (button3) { // rotate the whole object
     if (btn3_repeat) {
       constexpr double rotationGain = 3.0;
       const auto motion = dragCursor - lastDragCursor;
@@ -1116,6 +1094,10 @@ void processInput(void) {
           objectRotation(0) - rotationGain * motion.dot(camera->getUpVector()),
           2.0 * C_PI);
     }
+  } else if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS) { // Adjust weight (trude)
+    // TODO: implement
+  } else if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) { // Adjust stiffness
+    // TODO: implement
   }
 
   lastCursorPos = tool->getDeviceGlobalPos();
@@ -1203,7 +1185,9 @@ void renderGraphics(void) {
   if (showPrisms) {
     primoMesh.GetPrismMesh(*prismMesh);
 
-    prismMesh->setWireMode(true);
+    prismMesh->computeAllEdges();
+    prismMesh->setShowEdges(true);
+
     prismMesh->setLocalPos(objectTranslation);
     prismMesh->setLocalRot(rotMat);
   }

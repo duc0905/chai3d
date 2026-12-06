@@ -580,12 +580,12 @@ void PriMoMesh::GetPrismMesh(chai3d::cMesh &c3Mesh) const {
 
       // Extrude
       c3Mesh.m_vertices->setLocalPos(i * 3 + j, ep);
-      c3Mesh.m_vertices->setColor(i * 3 + j, 0.1f, 0.5f, 0.2f, 0.1f);
+      c3Mesh.m_vertices->setColor(i * 3 + j, 0.0f, 1.0f, 0.0f, 1.0f);
 
       // Intrude
       c3Mesh.m_vertices->setLocalPos(nFaces * 3 + i * 3 + j, ip);
-      c3Mesh.m_vertices->setColor(nFaces * 3 + i * 3 + j, 0.5f, 0.1f, 0.4f,
-                                  0.3f);
+      c3Mesh.m_vertices->setColor(nFaces * 3 + i * 3 + j, 1.0f, 0.0f, 0.0f,
+                                  1.0f);
     }
 
     // Extrude faces
