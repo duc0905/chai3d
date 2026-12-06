@@ -58,7 +58,9 @@
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 #include <mutex>
+#include <ostream>
 #include <set>
 #include <vector>
 
@@ -183,6 +185,8 @@ cVector3d patchDragCursor{0.0, 0.0, 0.0};
 cVector3d patchDragForce{0.0, 0.0, 0.0};
 bool patchDragHeld = false;
 
+float trudeMultiplier = 0.1f;
+
 // int faceIdx = 0;
 int stepsPerFrame = 1;
 bool doDeform = false;
@@ -241,6 +245,9 @@ void MyImGuiControlPanel() {
   ImGui::Checkbox("Stitch", &stitch);
   ImGui::SliderFloat("Haptic force multiplier", &patchForceMultiplier, 0.0f,
                      4.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+
+  ImGui::SliderFloat("Trude adjusting multiplier", &trudeMultiplier, 0.0f, 1.0f,
+                     "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 
   if (ImGui::Button("Constrain selected faces")) {
     for (auto faceIdx : selectedTrianglesIndices) {
@@ -475,7 +482,9 @@ int main(int argc, char *argv[]) {
   const char *glsl_version = nullptr;
   ImGui_ImplOpenGL3_Init(glsl_version);
 
-  std::cout << "GLFL version: " << glsl_version << std::endl;
+  // std::cout << "GLFL version: " << glsl_version << std::endl;
+  std::cout << "GLSL version: " << (glsl_version ? glsl_version : "default")
+            << std::endl;
 
   bool show_another_window = false;
   ImVec4 clear_color = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
@@ -609,8 +618,8 @@ int main(int argc, char *argv[]) {
   objectMM->m_name = "My multi mesh";
 
   bool loadSuccess = objectMM->loadFromFile(
-      // RESOURCE_PATH("../resources/models/donut/donut.obj"));
-      RESOURCE_PATH("../resources/models/cube/cube.obj"));
+      RESOURCE_PATH("../resources/models/donut/donut.obj"));
+      // RESOURCE_PATH("../resources/models/cube/cube.obj"));
   // NOTE: Bunny has holes, current implementation does not support yet
   // RESOURCE_PATH("../resources/models/bunny/bunny-res4.3ds"));
   // RESOURCE_PATH("../resources/models/tooth/tooth.obj"));
@@ -935,11 +944,13 @@ void processInput(void) {
   static cVector3d lastDragCursor{0.0, 0.0, 0.0};
   static bool lastframe_btn2 = false;
   static bool lastframe_btn3 = false;
-  bool button0, button1, button2, button3;
+  static bool lastframe_w = false;
+  bool button0, button1, button2, button3, buttonw;
   button0 = false;
   button1 = false;
   button2 = false;
   button3 = false;
+  buttonw = glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS;
 
   // Select triangles
   auto touchPoint = tool->getHapticPoint(0);
@@ -957,6 +968,7 @@ void processInput(void) {
   bool btn1_repeat = button1 && lastframe_btn1 == button1;
   bool btn2_repeat = button2 && lastframe_btn2 == button2;
   bool btn3_repeat = button3 && lastframe_btn3 == button3;
+  bool w_repeat = buttonw && lastframe_w == buttonw;
 
   hoveredTrianglesIndices.clear();
 
@@ -980,6 +992,8 @@ void processInput(void) {
   // for selection box
   static cVector3d dragStart;
   static cVector3d dragEnd;
+
+  double startPos, endPos;
 
   myMesh->getCollisionDetector();
 
@@ -1094,8 +1108,25 @@ void processInput(void) {
           objectRotation(0) - rotationGain * motion.dot(camera->getUpVector()),
           2.0 * C_PI);
     }
-  } else if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS) { // Adjust weight (trude)
-    // TODO: implement
+  }
+  if (buttonw && !lastframe_w) { // Adjust weight (trude)
+    // std::cout << tool->getDeviceGlobalPos()(0) << " " << tool->getDeviceGlobalPos()(1)
+    //           << " " << tool->getDeviceGlobalPos()(2) << std::endl;
+    startPos = tool->getDeviceGlobalPos()(2);
+  } else if (!buttonw && lastframe_w) {
+    endPos = tool->getDeviceGlobalPos()(2);
+    std::set<unsigned int> updated_vertex;
+    // std::cout << tool->getDeviceGlobalPos()(0) << " " << tool->getDeviceGlobalPos()(1)
+    //           << " " << tool->getDeviceGlobalPos()(2) << std::endl;
+    for (unsigned int fid : selectedTrianglesIndices) {
+      for (unsigned int e : MyStuff::GetEdges(primoMesh, fid)) {
+        auto vid = primoMesh.edges[e].source;
+        if (updated_vertex.contains(vid))
+          continue;
+        primoMesh.verts[vid].trude += (endPos - startPos) * trudeMultiplier;
+        updated_vertex.insert(vid);
+      }
+    }
   } else if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) { // Adjust stiffness
     // TODO: implement
   }
@@ -1106,6 +1137,7 @@ void processInput(void) {
   lastframe_btn1 = button1;
   lastframe_btn2 = button2;
   lastframe_btn3 = button3;
+  lastframe_w = buttonw;
 }
 
 void renderGraphics(void) {
