@@ -1358,7 +1358,7 @@ void cOBJModel::readNextString(char *a_str, int a_size, FILE *a_hStream)
         bSkipLine = false; // skip the current line ?
 
         // read new string
-        if (fscanf(a_hStream, "%1024s", a_str) > 0)
+        if (fscanf(a_hStream, "%1023s", a_str) > 0)
         {
             int len = (int)(strlen(a_str));
             if (len>0 && a_str[len-1]==13) a_str[len-1] = 0;
