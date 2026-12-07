@@ -2,6 +2,7 @@
 #include "Eigen/src/Core/Matrix.h"
 #include "collisions/CGenericCollision.h"
 #include "graphics/HalfEdge.h"
+#include "math/CMaths.h"
 #include "math/CMatrix3d.h"
 #include "math/CVector3d.h"
 #include <array>
@@ -14,6 +15,45 @@
 #include <vector>
 
 namespace MyStuff {
+double L2InnerProduct(std::array<cVector3d, 4> a, std::array<cVector3d, 4> b) {
+  Eigen::Matrix4d mat{{4.0f, 2.0f, 2.0f, 1.0f},
+                      {2.0f, 4.0f, 1.0f, 2.0f},
+                      {2.0f, 1.0f, 4.0f, 2.0f},
+                      {1.0f, 2.0f, 2.0f, 4.0f}};
+  Eigen::Matrix<double, 3, 4> am, bm;
+
+  for (unsigned int i = 0; i < 4; i++) {
+    am(0, i) = a[i].x();
+    am(1, i) = a[i].y();
+    am(2, i) = a[i].z();
+
+    bm(0, i) = b[i].x();
+    bm(1, i) = b[i].y();
+    bm(2, i) = b[i].z();
+  }
+
+  auto x = am * mat * bm.transpose();
+
+  return x.sum() / 36.0f;
+}
+
+double L2InnerProduct(const std::array<double, 4> &a,
+                      const std::array<double, 4> &b) {
+  static const Eigen::Matrix4d mat =
+      (Eigen::Matrix4d() << 4.0, 2.0, 2.0, 1.0, 2.0, 4.0, 1.0, 2.0, 2.0, 1.0,
+       4.0, 2.0, 1.0, 2.0, 2.0, 4.0)
+          .finished() /
+      36.0f;
+
+  Eigen::Vector4d av, bv;
+
+  for (int i = 0; i < 4; ++i) {
+    av(i) = a[i];
+    bv(i) = b[i];
+  }
+
+  return (av.transpose() * mat * bv);
+}
 
 void PriMoMesh::CalculateVertexNormals() {
   for (auto &v : verts) {
@@ -51,6 +91,31 @@ void PriMoMesh::CalculateVertexNormals() {
   for (auto &v : verts) {
     v.normal.normalize();
   }
+}
+
+float PriMoMesh::GetLocalEnergy(unsigned int fid) const {
+  auto &face = faces[fid];
+  auto es = GetEdges(*this, fid);
+
+  float ret = 0.0f;
+
+  for (auto eid : es) {
+    auto &edge = edges[eid];
+
+    // Prism face on this face
+    auto a = GetPrismFace(eid);
+    // Prism face on neighboring face
+    auto b = GetPrismFace(edge.pair);
+
+    b = {b[1], b[0], b[3], b[2]}; // reorder so that b0 <-> a0
+                                  // b1 <-> a1 and so on
+    std::array<cVector3d, 4> c{a[0] - b[0], a[1] - b[1], a[2] - b[2],
+                               a[3] - b[3]};
+
+    ret += edge.weight * L2InnerProduct(c, c);
+  }
+
+  return ret;
 }
 
 PriMoMesh::PriMoMesh(BasicHEMesh &heMesh) {
@@ -555,6 +620,24 @@ void PriMoMesh::SubdivideFaceWithCentroid(unsigned int faceIdx) {
   }
 }
 
+void PriMoMesh::AdaptiveSubdivide() {
+  auto nFaces = faces.size();
+  std::set<unsigned int> tbd;
+
+  for (unsigned int fid = 0; fid < nFaces; fid++) {
+    if (faces[fid].isConstrain)
+      continue;
+
+    double face_e = GetLocalEnergy(fid);
+
+    if (face_e > faces[fid].stiffness) {
+      tbd.insert(fid);
+    }
+  }
+
+  SubdivideFaces(tbd);
+}
+
 void PriMoMesh::GetPrismMesh(chai3d::cMesh &c3Mesh) const {
   unsigned int nFaces = faces.size();
   unsigned int nVerts = nFaces * 3 * 2;
@@ -598,6 +681,48 @@ void PriMoMesh::GetPrismMesh(chai3d::cMesh &c3Mesh) const {
   c3Mesh.setUseCulling(false);
   c3Mesh.setUseVertexColors(true);
   c3Mesh.computeAllNormals();
+}
+
+void PrimoOptimizer::GlobalOptimize() {
+  std::set<unsigned int> faceIndices;
+
+  for (unsigned int fid = 0; fid < mesh.faces.size(); fid++) {
+    if (mesh.faces[fid].isConstrain)
+      faceIndices.insert(fid);
+  }
+
+  auto transform = FindOptimalPatchTransform(faceIndices);
+  transform.rotation.trans();
+
+  for (unsigned int fid = 0; fid < mesh.faces.size(); fid++) {
+    if (faceIndices.contains(fid))
+      continue;
+
+    auto &face = mesh.faces[fid];
+
+    chai3d::cMatrix3d r0 =
+        chai3d::cRotEulerRad(face.rotate(2), face.rotate(1), face.rotate(0),
+                             chai3d::cEulerOrder::C_EULER_ORDER_ZYX);
+
+    auto r1 = transform.rotation * r0;
+
+    double sy = std::hypot(r1(0, 0), r1(1, 0));
+    double roll_x, pitch_y, yaw_z;
+    constexpr double eps = 1e-9;
+
+    if (sy > eps) {
+      roll_x = std::atan2(r1(2, 1), r1(2, 2));
+      pitch_y = std::atan2(-r1(2, 0), sy);
+      yaw_z = std::atan2(r1(1, 0), r1(0, 0));
+    } else {
+      roll_x = std::atan2(-r1(1, 2), r1(1, 1));
+      pitch_y = std::atan2(-r1(2, 0), sy);
+      yaw_z = 0.0;
+    }
+
+    face.rotate = {roll_x, pitch_y, yaw_z};
+    face.translate = transform.rotation * (face.translate - transform.offset);
+  }
 }
 
 PrimoOptimizer::PatchTransform PrimoOptimizer::FindOptimalPatchTranslation(
@@ -717,24 +842,6 @@ void PrimoOptimizer::LocalOptimize(unsigned int faceIdx) {
   cVector3d c_s = {0.0f, 0.0f, 0.0f};
 
   float sum_w = 0.0f;
-
-  for (auto eid : es) {
-    auto &edge = mesh.edges[eid];
-    auto &pair_edge = mesh.edges[edge.pair];
-    auto &pair_face = mesh.faces[pair_edge.face];
-    double w_ij = edge.weight;
-
-    // Prism face on this face
-    auto a = mesh.GetPrismFace(eid);
-    // Prism face on neighboring face
-    auto b = mesh.GetPrismFace(edge.pair);
-    b = {b[1], b[0], b[3], b[2]}; // reorder so that b0 <-> a0
-                                  // b1 <-> a1 and so on
-    std::array<cVector3d, 4> c{a[0] - b[0], a[1] - b[1], a[2] - b[2],
-                               a[3] - b[3]};
-
-    float e = L2InnerProduct(c, c);
-  }
 
   for (auto eid : es) {
     auto &edge = mesh.edges[eid];
@@ -871,11 +978,13 @@ PrimoOptimizer::PrimoOptimizer(PriMoMesh &mesh) : mesh(mesh) {
   mesh.CalculateVertexNormals();
 }
 
-void PrimoOptimizer::Step() {
+double PrimoOptimizer::Step() {
   // Use BFS from the constraint faces
   std::vector<bool> visited(mesh.faces.size(), false);
 
   std::queue<unsigned int> queue;
+
+  double error = 0.0f;
 
   for (unsigned int i = 0; i < mesh.faces.size(); i++) {
     if (mesh.faces[i].isConstrain) {
@@ -896,7 +1005,14 @@ void PrimoOptimizer::Step() {
     if (!face.isConstrain) {
       cVector3d r0 = face.rotate;
       cVector3d t0 = face.translate;
+      double e = 0.0f;
       LocalOptimize(faceIdx);
+
+      auto dt = face.translate - t0;
+      auto dr = face.rotate - r0;
+
+      e = dt.dot(dt) + dr.dot(dr);
+      error += e;
     }
 
     for (auto eid : es) {
@@ -909,6 +1025,8 @@ void PrimoOptimizer::Step() {
 
     visited[faceIdx] = true;
   }
+
+  return error;
 }
 
 std::array<chai3d::cVector3d, 4>
@@ -960,54 +1078,15 @@ PriMoMesh::GetDeformedLocalPos(const chai3d::cVector3d &restPos,
   return p + face.translate;
 }
 
-double PrimoOptimizer::L2InnerProduct(std::array<cVector3d, 4> a,
-                                      std::array<cVector3d, 4> b) const {
-  Eigen::Matrix4d mat{{4.0f, 2.0f, 2.0f, 1.0f},
-                      {2.0f, 4.0f, 1.0f, 2.0f},
-                      {2.0f, 1.0f, 4.0f, 2.0f},
-                      {1.0f, 2.0f, 2.0f, 4.0f}};
-  Eigen::Matrix<double, 3, 4> am, bm;
-
-  for (unsigned int i = 0; i < 4; i++) {
-    am(0, i) = a[i].x();
-    am(1, i) = a[i].y();
-    am(2, i) = a[i].z();
-
-    bm(0, i) = b[i].x();
-    bm(1, i) = b[i].y();
-    bm(2, i) = b[i].z();
-  }
-
-  auto x = am * mat * bm.transpose();
-
-  return x.sum() / 36.0f;
-}
-
-double PrimoOptimizer::L2InnerProduct(const std::array<double, 4> &a,
-                                      const std::array<double, 4> &b) const {
-  static const Eigen::Matrix4d mat =
-      (Eigen::Matrix4d() << 4.0, 2.0, 2.0, 1.0, 2.0, 4.0, 1.0, 2.0, 2.0, 1.0,
-       4.0, 2.0, 1.0, 2.0, 2.0, 4.0)
-          .finished() /
-      36.0f;
-
-  Eigen::Vector4d av, bv;
-
-  for (int i = 0; i < 4; ++i) {
-    av(i) = a[i];
-    bv(i) = b[i];
-  }
-
-  return (av.transpose() * mat * bv);
-}
-
 NaivePrimoOptimizer::NaivePrimoOptimizer(PriMoMesh &mesh) : mesh(mesh) {}
 
-void NaivePrimoOptimizer::Step() {
+double NaivePrimoOptimizer::Step() {
   // Use BFS from the constraint faces
   std::vector<bool> visited(mesh.faces.size(), false);
 
   std::queue<unsigned int> queue;
+
+  double error = 0.0f;
 
   for (unsigned int i = 0; i < mesh.faces.size(); i++) {
     if (mesh.faces[i].isConstrain) {
@@ -1024,6 +1103,9 @@ void NaivePrimoOptimizer::Step() {
 
     auto faces = GetIncidentFaces(mesh, faceIdx);
     auto &face = mesh.faces[faceIdx];
+
+    cVector3d t0 = face.translate;
+    cVector3d r0 = face.rotate;
 
     if (!face.isConstrain) {
       face.translate = {0.0f, 0.0f, 0.0f};
@@ -1044,10 +1126,19 @@ void NaivePrimoOptimizer::Step() {
         face.translate /= faces.size();
         face.rotate /= faces.size();
       }
+
+      auto dt = face.translate - t0;
+      auto dr = face.rotate - r0;
+
+      double e = dt.dot(dt) + dr.dot(dr);
+
+      error += e;
     }
 
     visited[faceIdx] = true;
   }
+
+  return error;
 }
 
 }; // namespace MyStuff

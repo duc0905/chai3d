@@ -185,14 +185,24 @@ cVector3d patchDragCursor{0.0, 0.0, 0.0};
 cVector3d patchDragForce{0.0, 0.0, 0.0};
 bool patchDragHeld = false;
 
-float trudeMultiplier = 0.1f;
+float trudeSensitivity = 0.1f;
+float stiffnessSensitivity = 0.1f;
+
+constexpr float stiffnessMax = 10.0f;
+constexpr float stiffnessMin = 0.5f;
 
 // int faceIdx = 0;
 int stepsPerFrame = 1;
+
 bool doDeform = false;
+bool doSubdivide = false;
+
 bool showMesh = true;
 bool showPrisms = false;
 bool stitch = false;
+
+double error = 0.0f;
+constexpr double Epsilon = 1e-6;
 
 chai3d::cVector3d objectTranslation;
 chai3d::cVector3d objectRotation{0.0, 0.0, -0.4};
@@ -233,11 +243,16 @@ void MyImGuiControlPanel() {
       optimizer.Step();
     }
 
+    if (ImGui::Button("Global match")) {
+      optimizer.GlobalOptimize();
+    }
+
     // if (ImGui::Button("Local optimize face")) {
     // optimizer.LocalOptimize(faceIdx);
     // }
   } else {
     ImGui::SliderInt("Steps per frame", &stepsPerFrame, 1, 10);
+    ImGui::Checkbox("Adaptive subdivide", &doSubdivide);
   }
 
   ImGui::Checkbox("Show mesh", &showMesh);
@@ -246,7 +261,10 @@ void MyImGuiControlPanel() {
   ImGui::SliderFloat("Haptic force multiplier", &patchForceMultiplier, 0.0f,
                      4.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 
-  ImGui::SliderFloat("Trude adjusting multiplier", &trudeMultiplier, 0.0f, 1.0f,
+  ImGui::SliderFloat("Trude sensitivity", &trudeSensitivity, 0.0f, 1.0f,
+                     "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+
+  ImGui::SliderFloat("Stiffness sensitivity", &stiffnessSensitivity, 0.0f, 1.0f,
                      "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 
   if (ImGui::Button("Constrain selected faces")) {
@@ -266,7 +284,6 @@ void MyImGuiControlPanel() {
   }
 
   if (selectedTrianglesIndices.size() > 0) {
-    ImGui::Text("Selected face: %d", (*selectedTrianglesIndices.begin()));
     ImGui::SliderScalarN(
         "Face translation", ImGuiDataType_Double,
         &primoMesh.faces[(*selectedTrianglesIndices.begin())].translate, 3,
@@ -276,6 +293,22 @@ void MyImGuiControlPanel() {
         &primoMesh.faces[(*selectedTrianglesIndices.begin())].rotate, 3, &rMin,
         &rMax, "%.3f");
   }
+
+  ImGui::End();
+
+  ImGui::Begin("Inspector");
+
+  ImGui::Text("Selected face: %d", (*selectedTrianglesIndices.begin()));
+  if (!selectedTrianglesIndices.empty()) {
+    auto fid = (*selectedTrianglesIndices.begin());
+    float energy = primoMesh.GetLocalEnergy(fid);
+    ImGui::Text("Face energy: %.10f", energy);
+    ImGui::Text(
+        "Trude: %.3f",
+        primoMesh.verts[primoMesh.edges[primoMesh.faces[fid].edge].source]
+            .trude);
+  }
+  ImGui::Text("Current error: %.10f", error);
 
   ImGui::End();
 
@@ -618,11 +651,13 @@ int main(int argc, char *argv[]) {
   objectMM->m_name = "My multi mesh";
 
   bool loadSuccess = objectMM->loadFromFile(
-      RESOURCE_PATH("../resources/models/donut/donut.obj"));
+      // RESOURCE_PATH("../resources/models/donut/donut.obj"));
       // RESOURCE_PATH("../resources/models/cube/cube.obj"));
-  // NOTE: Bunny has holes, current implementation does not support yet
-  // RESOURCE_PATH("../resources/models/bunny/bunny-res4.3ds"));
-  // RESOURCE_PATH("../resources/models/tooth/tooth.obj"));
+      // RESOURCE_PATH("../resources/models/cylinder/cylinder.obj"));
+
+      // NOTE: Bunny has holes, current implementation does not support yet
+      // RESOURCE_PATH("../resources/models/bunny/bunny-res4.3ds"));
+      RESOURCE_PATH("../resources/models/tooth/tooth.obj"));
   // RESOURCE_PATH("../resources/models/hubble/hubble.3ds"));
 
   if (!loadSuccess) {
@@ -719,7 +754,7 @@ int main(int argc, char *argv[]) {
 
   prismMesh->setWireMode(true);
   prismMesh->setShowEdges(true);
-  prismMesh->setEdgeLineWidth(5.0f);
+  prismMesh->setEdgeLineWidth(3.0f);
   prismMesh->setUseVertexColors(true);
   prismMesh->setUseMaterial(false);
   prismMesh->setUseTexture(false);
@@ -742,8 +777,16 @@ int main(int argc, char *argv[]) {
   // main graphic loop
   while (!glfwWindowShouldClose(window)) {
     if (doDeform) {
-      for (unsigned int i = 0; i < stepsPerFrame; i++)
-        optimizer.Step();
+      error = 0.0f;
+
+      for (unsigned int i = 0; i < stepsPerFrame; i++) {
+        optimizer.GlobalOptimize();
+        error += optimizer.Step();
+      }
+
+      if (doSubdivide && error < Epsilon) {
+        primoMesh.AdaptiveSubdivide();
+      }
     }
 
     updating.lock();
@@ -993,8 +1036,6 @@ void processInput(void) {
   static cVector3d dragStart;
   static cVector3d dragEnd;
 
-  double startPos, endPos;
-
   myMesh->getCollisionDetector();
 
   if (button0 && !lastframe_btn0) { // First time pressss
@@ -1109,26 +1150,33 @@ void processInput(void) {
           2.0 * C_PI);
     }
   }
+
   if (buttonw && !lastframe_w) { // Adjust weight (trude)
-    // std::cout << tool->getDeviceGlobalPos()(0) << " " << tool->getDeviceGlobalPos()(1)
-    //           << " " << tool->getDeviceGlobalPos()(2) << std::endl;
-    startPos = tool->getDeviceGlobalPos()(2);
-  } else if (!buttonw && lastframe_w) {
-    endPos = tool->getDeviceGlobalPos()(2);
+  } else if (buttonw && lastframe_w) {
+    cVector3d cursorPos = tool->getDeviceGlobalPos();
+    double dp = cursorPos(2) - lastCursorPos(2);
+
     std::set<unsigned int> updated_vertex;
-    // std::cout << tool->getDeviceGlobalPos()(0) << " " << tool->getDeviceGlobalPos()(1)
-    //           << " " << tool->getDeviceGlobalPos()(2) << std::endl;
     for (unsigned int fid : selectedTrianglesIndices) {
       for (unsigned int e : MyStuff::GetEdges(primoMesh, fid)) {
         auto vid = primoMesh.edges[e].source;
         if (updated_vertex.contains(vid))
           continue;
-        primoMesh.verts[vid].trude += (endPos - startPos) * trudeMultiplier;
+        primoMesh.verts[vid].trude += dp * trudeSensitivity;
         updated_vertex.insert(vid);
       }
     }
   } else if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS) { // Adjust stiffness
     // TODO: implement
+    cVector3d cursorPos = tool->getDeviceGlobalPos();
+    double dp = cursorPos(2) - lastCursorPos(2);
+
+    std::set<unsigned int> updated_vertex;
+    for (unsigned int fid : selectedTrianglesIndices) {
+      primoMesh.faces[fid].stiffness += dp * stiffnessSensitivity;
+      primoMesh.faces[fid].stiffness =
+          std::max(0.0, primoMesh.faces[fid].stiffness);
+    }
   }
 
   lastCursorPos = tool->getDeviceGlobalPos();

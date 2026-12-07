@@ -25,6 +25,8 @@ struct PriMo_Face : public HE_Face {
 
   double area = 1.0f;
 
+  double stiffness = 1e-1;
+
   // Mesh-local pose: rotate about the origin, then translate.
   cVector3d translate;
   cVector3d rotate;
@@ -43,10 +45,6 @@ public:
 
   void UpdateChai3DMesh(chai3d::cMesh &c3Mesh, float toolRadius,
                         bool stitch = false);
-
-  void SubdivideFaces(std::set<unsigned int> &);
-
-  void SubdivideFaceWithCentroid(unsigned int faceIdx);
 
   /**
    * Helper function to get the 4 points on the prism faces.
@@ -85,7 +83,15 @@ public:
    */
   chai3d::cVector3d GetDeformedFaceCentroid(unsigned int faceIdx) const;
 
+  void SubdivideFaces(std::set<unsigned int> &);
+
+  void SubdivideFaceWithCentroid(unsigned int faceIdx);
+
+  void AdaptiveSubdivide();
+
   void CalculateVertexNormals();
+
+  float GetLocalEnergy(unsigned int fid) const;
 
 private:
   std::vector<unsigned int> GetFaceCount(std::set<unsigned int> &tbd) const;
@@ -128,14 +134,14 @@ public:
 
 class Deformer {
 public:
-  virtual void Step() = 0;
+  virtual double Step() = 0;
 };
 
 class NaivePrimoOptimizer : public Deformer {
 public:
   NaivePrimoOptimizer(PriMoMesh &mesh);
 
-  void Step() override;
+  double Step() override;
 
 public:
   PriMoMesh &mesh;
@@ -145,7 +151,7 @@ class PrimoOptimizer : public Deformer {
 public:
   PrimoOptimizer(PriMoMesh &mesh);
 
-  void Step() override;
+  double Step() override;
 
   void LocalOptimize(unsigned int faceIdx);
 
@@ -153,6 +159,8 @@ public:
     cMatrix3d rotation = chai3d::cIdentity3d();
     cVector3d offset{0.0, 0.0, 0.0};
   };
+
+  void GlobalOptimize();
 
   // Fit a shared offset for all supplied faces at fixed rotations.
   PatchTransform
@@ -166,18 +174,6 @@ private:
   PatchTransform FitPatch(const std::set<unsigned int> &faceIndices,
                           bool fitRotation) const;
 
-  /**
-   * L2 inner product as described in PriMo paper.
-   *
-   * @param a 4 corners of the first bi-linear patch.
-   * @param b 4 corners of the second bi-linear patch.
-   * @return \Int a(u) \cdot b(u) du.
-   */
-  double L2InnerProduct(std::array<cVector3d, 4> a,
-                        std::array<cVector3d, 4> b) const;
-
-  double L2InnerProduct(const std::array<double, 4> &a,
-                        const std::array<double, 4> &b) const;
 
 public:
   unsigned int stepsPerFrame = 100;
