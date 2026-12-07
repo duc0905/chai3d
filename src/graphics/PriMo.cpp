@@ -683,22 +683,34 @@ void PriMoMesh::GetPrismMesh(chai3d::cMesh &c3Mesh) const {
   c3Mesh.computeAllNormals();
 }
 
-void PrimoOptimizer::GlobalOptimize() {
-  std::set<unsigned int> faceIndices;
+void PrimoOptimizer::HierarchicalOptimze() {
+  for (auto& node : restNodes) { // This will traverse in DFS order
+    auto begin = node.begin;
+    auto end = node.end;
 
-  for (unsigned int fid = 0; fid < mesh.faces.size(); fid++) {
-    if (mesh.faces[fid].isConstrain)
-      faceIndices.insert(fid);
+    std::set<unsigned int> tbo; // To be optimized :)
+    // NOTE: TBH I should just precalculate the sets lol
+    for (unsigned int i = begin; i < end; i++) tbo.insert(i);
+
+    PatchOptimize(tbo);
   }
+}
+
+void PrimoOptimizer::PatchOptimize(std::set<unsigned int> &faceIndices) {
+  // std::set<unsigned int> faceIndices;
+
+  // for (unsigned int fid = 0; fid < mesh.faces.size(); fid++) {
+  //   if (mesh.faces[fid].isConstrain)
+  //     faceIndices.insert(fid);
+  // }
 
   auto transform = FindOptimalPatchTransform(faceIndices);
-  transform.rotation.trans();
+  // transform.rotation.trans();
 
-  for (unsigned int fid = 0; fid < mesh.faces.size(); fid++) {
-    if (faceIndices.contains(fid))
-      continue;
-
+  for (const auto& fid : faceIndices) {
     auto &face = mesh.faces[fid];
+
+    if (face.isConstrain) continue;
 
     chai3d::cMatrix3d r0 =
         chai3d::cRotEulerRad(face.rotate(2), face.rotate(1), face.rotate(0),
@@ -721,7 +733,7 @@ void PrimoOptimizer::GlobalOptimize() {
     }
 
     face.rotate = {roll_x, pitch_y, yaw_z};
-    face.translate = transform.rotation * (face.translate - transform.offset);
+    face.translate = transform.rotation * face.translate + transform.offset;
   }
 }
 
@@ -732,12 +744,104 @@ PrimoOptimizer::PatchTransform PrimoOptimizer::FindOptimalPatchTranslation(
 
 PrimoOptimizer::PatchTransform PrimoOptimizer::FindOptimalPatchTransform(
     const std::set<unsigned int> &faceIndices) const {
-  std::set<unsigned int> constrainedFaces;
+  std::set<unsigned int> tbo;
   for (auto faceIdx : faceIndices) {
-    if (faceIdx < mesh.faces.size() && mesh.faces[faceIdx].isConstrain)
-      constrainedFaces.insert(faceIdx);
+    if (faceIdx < mesh.faces.size() && !mesh.faces[faceIdx].isConstrain)
+      tbo.insert(faceIdx);
   }
-  return FitPatch(constrainedFaces, true);
+  return FitPatch(tbo, true);
+}
+
+void PrimoOptimizer::CreateTree() {
+  std::vector<chai3d::cCollisionAABBBox> arr;
+
+  for (unsigned int fid = 0; fid < mesh.faces.size(); fid++) {
+    auto es = GetEdges(mesh, fid);
+    chai3d::cCollisionAABBBox box;
+
+    for (auto &eid : es) {
+      box.enclose(mesh.verts[mesh.edges[eid].source].pos);
+    }
+
+    arr.push_back(box);
+  }
+
+  buildRestTree(arr, 0, mesh.faces.size(), 0);
+
+  mesh.CalculateVertexNormals();
+}
+
+void PrimoOptimizer::swapNodes(std::vector<chai3d::cCollisionAABBBox> &arr,
+                               int i, int j) {
+  chai3d::cSwap(arr[i], arr[j]);
+
+  for (auto &eid : GetEdges(mesh, i)) {
+    mesh.edges[eid].face = j;
+  }
+
+  for (auto &eid : GetEdges(mesh, j)) {
+    mesh.edges[eid].face = i;
+  }
+
+  chai3d::cSwap(mesh.faces[i], mesh.faces[j]);
+}
+
+int PrimoOptimizer::partition(std::vector<chai3d::cCollisionAABBBox> &arr,
+                              int low, int high, int axis) {
+  double pivot =
+      arr[high].getCenter().get(axis); // Choose the last element as pivot
+  int i = low - 1;                     // Index of smaller element
+
+  for (int j = low; j < high; ++j) {
+    if (arr[j].getCenter().get(axis) <= pivot) {
+      ++i;
+      swapNodes(arr, i, j);
+    }
+  }
+
+  swapNodes(arr, i + 1, high);
+  // std::swap(arr[i + 1], arr[high]);
+  return i + 1;
+}
+
+void PrimoOptimizer::quickSort(std::vector<chai3d::cCollisionAABBBox> &arr,
+                               int low, int high, int axis) {
+  if (low < high) {
+    int pivotIndex = partition(arr, low, high, axis);
+
+    quickSort(arr, low, pivotIndex - 1, axis);
+    quickSort(arr, pivotIndex + 1, high, axis);
+  }
+}
+
+int PrimoOptimizer::buildRestTree(std::vector<chai3d::cCollisionAABBBox> &arr,
+                                  unsigned int begin, unsigned int end,
+                                  int depth) {
+  if (begin >= end)
+    return -1;
+  if (depth >= MAX_DEPTH)
+    return -1;
+
+  int idx = restNodes.size();
+  restNodes.emplace_back();
+
+  // create a box to enclose all the leafs below this internal restNodes[idx]
+  restNodes[idx].bounds.setEmpty();
+  for (int i = begin; i < end; i++) {
+    restNodes[idx].bounds.enclose(arr[i]);
+  }
+
+  int axis = restNodes[idx].bounds.getLongestAxis();
+  int mid = (begin + end) / 2;
+
+  quickSort(arr, begin, end - 1, axis);
+
+  restNodes[idx].left = buildRestTree(arr, begin, mid, depth + 1);
+  restNodes[idx].right = buildRestTree(arr, mid, end, depth + 1);
+  restNodes[idx].begin = begin;
+  restNodes[idx].end = end;
+
+  return idx;
 }
 
 PrimoOptimizer::PatchTransform
@@ -974,9 +1078,7 @@ void PrimoOptimizer::LocalOptimize(unsigned int faceIdx) {
   face.rotate = {roll_x, pitch_y, yaw_z};
 }
 
-PrimoOptimizer::PrimoOptimizer(PriMoMesh &mesh) : mesh(mesh) {
-  mesh.CalculateVertexNormals();
-}
+PrimoOptimizer::PrimoOptimizer(PriMoMesh &mesh) : mesh(mesh) {}
 
 double PrimoOptimizer::Step() {
   // Use BFS from the constraint faces
@@ -1140,5 +1242,4 @@ double NaivePrimoOptimizer::Step() {
 
   return error;
 }
-
 }; // namespace MyStuff

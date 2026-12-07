@@ -236,15 +236,19 @@ void MyImGuiControlPanel() {
   ImGui::SliderScalarN("Obj rotation", ImGuiDataType_Double, &objectRotation(0),
                        3, &rMin, &rMax, "%.3f");
 
-  ImGui::Checkbox("Deform every frame", &doDeform);
+  ImGui::Checkbox("Optimize every frame", &doDeform);
 
   if (!doDeform) {
-    if (ImGui::Button("Step")) {
+    if (ImGui::Button("BFS optimize local faces")) {
       optimizer.Step();
     }
 
-    if (ImGui::Button("Global match")) {
-      optimizer.GlobalOptimize();
+    if (ImGui::Button("Patch optimize - optimize selected faces")) {
+      optimizer.PatchOptimize(selectedTrianglesIndices);
+    }
+
+    if (ImGui::Button("Hierarchical optimize")) {
+      optimizer.HierarchicalOptimze();
     }
 
     // if (ImGui::Button("Local optimize face")) {
@@ -252,9 +256,9 @@ void MyImGuiControlPanel() {
     // }
   } else {
     ImGui::SliderInt("Steps per frame", &stepsPerFrame, 1, 10);
-    ImGui::Checkbox("Adaptive subdivide", &doSubdivide);
   }
 
+  ImGui::Checkbox("Adaptive subdivide", &doSubdivide);
   ImGui::Checkbox("Show mesh", &showMesh);
   ImGui::Checkbox("Show prisms", &showPrisms);
   ImGui::Checkbox("Stitch", &stitch);
@@ -309,6 +313,23 @@ void MyImGuiControlPanel() {
             .trude);
   }
   ImGui::Text("Current error: %.10f", error);
+
+  for (unsigned int i = 0; i < optimizer.restNodes.size(); i++) {
+    auto &node = optimizer.restNodes[i];
+    char buf[64];
+    snprintf(buf, sizeof(buf), "Select face #%d##my_btn", i);
+
+    ImGui::Text("[%d]: %d-%d %d-%d", i, node.begin, node.end, node.left,
+                node.right);
+
+    if (ImGui::Button(buf)) {
+      selectedTrianglesIndices.clear();
+
+      for (int j = node.begin; j < node.end; j++) {
+        selectedTrianglesIndices.insert(j);
+      }
+    }
+  }
 
   ImGui::End();
 
@@ -682,6 +703,8 @@ int main(int argc, char *argv[]) {
   MyStuff::BasicHEMesh heMesh = MyStuff::fromChai3DMesh(*object);
   primoMesh = MyStuff::PriMoMesh(heMesh);
 
+  optimizer.CreateTree();
+
   // NOTE: Just checking to make sure converting back from PriMo representation
   // works
   // MyStuff::Primo2Chai3DMesh(primoMesh, myMesh);
@@ -780,7 +803,7 @@ int main(int argc, char *argv[]) {
       error = 0.0f;
 
       for (unsigned int i = 0; i < stepsPerFrame; i++) {
-        optimizer.GlobalOptimize();
+        optimizer.HierarchicalOptimze();
         error += optimizer.Step();
       }
 

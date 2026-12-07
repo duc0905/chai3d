@@ -1,6 +1,7 @@
 #pragma once
 
 #include "HalfEdge.h"
+#include "collisions/CCollisionAABB.h"
 #include "math/CVector3d.h"
 #include <mutex>
 #include <set>
@@ -160,7 +161,9 @@ public:
     cVector3d offset{0.0, 0.0, 0.0};
   };
 
-  void GlobalOptimize();
+  void HierarchicalOptimze();
+
+  void PatchOptimize(std::set<unsigned int> &faceIndices);
 
   // Fit a shared offset for all supplied faces at fixed rotations.
   PatchTransform
@@ -170,14 +173,40 @@ public:
   PatchTransform
   FindOptimalPatchTransform(const std::set<unsigned int> &faceIndices) const;
 
+  void CreateTree();
+
+  int buildRestTree(std::vector<chai3d::cCollisionAABBBox> &arr,
+                    unsigned int begin, unsigned int end, int depth);
+
+  // void createRestTreeNodes(unsigned int begin, unsigned int end);
+
 private:
   PatchTransform FitPatch(const std::set<unsigned int> &faceIndices,
                           bool fitRotation) const;
 
+  void swapNodes(std::vector<chai3d::cCollisionAABBBox> &arr, int i, int j);
+
+  int partition(std::vector<chai3d::cCollisionAABBBox> &arr, int low, int high,
+                int axis);
+
+  void quickSort(std::vector<chai3d::cCollisionAABBBox> &arr, int low, int high,
+                 int axis);
 
 public:
   unsigned int stepsPerFrame = 100;
 
   PriMoMesh &mesh;
+
+  struct RestAABBNode {
+    chai3d::cCollisionAABBBox bounds;
+    unsigned int begin, end;
+    int left = -1;
+    int right = -1;
+    // int isleaf = 0;
+  };
+
+  std::vector<unsigned int> restFaceIds;
+  std::vector<RestAABBNode> restNodes;
+  int MAX_DEPTH = 8;
 };
 }; // namespace MyStuff
