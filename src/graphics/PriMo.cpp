@@ -442,9 +442,9 @@ unsigned int PriMoMesh::HandleWhite(std::vector<unsigned int> &count,
   for (int i = 0; i < 3; i++) {
     auto neighbour_eid = edges[es[i]].pair;
 
-    if (count[fids[i]] == 1) {
+    if (count[fids[i]] == 0) {
       vids[i] = HandleBorderFace(fids[i], neighbour_eid);
-    } else if (count[fids[i]] == 2) {
+    } else {
       if (visited[fids[i]] == 0) { // white
         vids[i] = HandleWhite(count, visited, fids[i], neighbour_eid);
       } else if (visited[fids[i]] == 1) { // grey
@@ -538,7 +538,7 @@ void PriMoMesh::SubdivideFaces(std::set<unsigned int> &tbd) {
   int nFaces = faces.size();
 
   for (int i = 0; i < nFaces; i++) {
-    if (count[i] == 2 && visited[i] == 0) {
+    if ((count[i] == 1 || count[i] == 2) && visited[i] == 0) {
       HandleWhite(count, visited, i, 0);
     }
   }

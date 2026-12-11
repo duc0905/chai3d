@@ -317,7 +317,7 @@ void MyImGuiControlPanel() {
   for (unsigned int i = 0; i < optimizer.restNodes.size(); i++) {
     auto &node = optimizer.restNodes[i];
     char buf[64];
-    snprintf(buf, sizeof(buf), "Select face #%d##my_btn", i);
+    snprintf(buf, sizeof(buf), "Select patch #%d##my_btn", i);
 
     ImGui::Text("[%d]: %d-%d %d-%d", i, node.begin, node.end, node.left,
                 node.right);
@@ -673,13 +673,9 @@ int main(int argc, char *argv[]) {
 
   bool loadSuccess = objectMM->loadFromFile(
       // RESOURCE_PATH("../resources/models/donut/donut.obj"));
-      // RESOURCE_PATH("../resources/models/cube/cube.obj"));
-      // RESOURCE_PATH("../resources/models/cylinder/cylinder.obj"));
-
-      // NOTE: Bunny has holes, current implementation does not support yet
-      // RESOURCE_PATH("../resources/models/bunny/bunny-res4.3ds"));
-      RESOURCE_PATH("../resources/models/tooth/tooth.obj"));
-  // RESOURCE_PATH("../resources/models/hubble/hubble.3ds"));
+      RESOURCE_PATH("../resources/models/cube/cube.obj"));
+  // RESOURCE_PATH("../resources/models/cylinder/cylinder.obj"));
+  // RESOURCE_PATH("../resources/models/tooth/tooth.obj"));
 
   if (!loadSuccess) {
     printf("Error - 3D Model failed to load correctly.\n");
